@@ -19,7 +19,7 @@ final class GenericAdapter: TerminalAdapter {
     static let knownTerminals: Set<String> = [
         "com.mitchellh.ghostty", "dev.warp.Warp-Stable", "dev.warp.Warp", "org.alacritty",
         "net.kovidgoyal.kitty", "com.github.wez.wezterm", "co.zeit.hyper", "org.tabby",
-        "com.raphaelamorim.rio", "com.apple.Terminal", "com.googlecode.iterm2",
+        "com.raphaelamorim.rio", "com.apple.Terminal", "com.googlecode.iterm2", "com.cmuxterm.app",
     ]
 
     init(clipboard: ClipboardMonitor, extraTerminals: Set<String> = []) {

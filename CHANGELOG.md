@@ -4,6 +4,8 @@ All notable changes to kaju. Versions follow [Semantic Versioning](https://semve
 
 ## Unreleased
 
+- cmux: comments are sent automatically after kaju checks that Claude Code is the foreground program of the tab, using cmux's `cmux` command-line tool. No Accessibility permission is needed. tmux inside cmux is picked up too.
+
 ## 0.1.0 - 2026-11-26
 
 First release.
