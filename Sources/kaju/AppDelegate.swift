@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var iterm: ITerm2Adapter?
     private var terminalApp: TerminalAppAdapter!
     private var generic: GenericAdapter!
+    private var cmux: CmuxAdapter?
     private var tmux: Tmux?
     private var sessions: [String: PaneSession] = [:]
     private var visibilityTimer: Timer?
@@ -38,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         resetPermissionsIfNewBuild()
         terminalApp = TerminalAppAdapter(clipboard: clipboard)
         generic = GenericAdapter(clipboard: clipboard)
+        cmux = Cmux.locate().map { CmuxAdapter(cmux: Cmux(path: $0)) }
         if let path = Tmux.locate(configured: config.tmuxPath) {
             tmux = Tmux(path: path, socket: config.tmuxSocket)
         }
@@ -265,6 +267,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return nil
             }
             host = (terminalApp, t)
+        } else if bundle == Cmux.bundleID, let c = cmux, let t = c.target(app: app) {
+            host = (c, t)  // falls back to the basic tier if the cmux CLI did not answer
         }
         if let (a, t) = host {
             if let wrapped = TmuxAdapter.wrap(a, t, tmux: tmux) { return wrapped }
@@ -545,6 +549,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                             pid: app.processIdentifier, tty: f[0], windowID: wid))
             }
             return terminalApp.target(app: app).map { (terminalApp, $0) }
+        case "cmux":
+            guard let c = cmux, let app = NSRunningApplication.runningApplications(withBundleIdentifier: Cmux.bundleID).first else { return nil }
+            if let t = c.target(surfaceRef: rest, app: app), c.isClaudeRunning(t) == true { return (c, t) }
+            return c.target(app: app).map { (c, $0) }
         case "generic":
             let bundle = String(rest.split(separator: ":").first ?? "")
             guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first else { return nil }
