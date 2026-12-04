@@ -4,6 +4,8 @@ All notable changes to kaju. Versions follow [Semantic Versioning](https://semve
 
 ## Unreleased
 
+- The comment box grows with the text, up to 8 lines, instead of hiding earlier lines.
+
 ## 0.1.0 - 2026-11-26
 
 First release.
