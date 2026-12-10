@@ -92,6 +92,19 @@ import Testing
         #expect(!ClipboardPolicy.acceptVisible(clipboard: "hello", visibleText: "hello", concealed: true))
     }
 
+    @Test func visibleCheckIgnoresWhereLinesWrap() {
+        // A word split across screen lines, as with long paths and URLs.
+        #expect(ClipboardPolicy.acceptVisible(clipboard: "see /Users/me/projects/app/src/main.swift now",
+                                              visibleText: "⏺ see /Users/me/projects/ap\n  p/src/main.swift now", concealed: false))
+        // Wrapped lines joined without a space in the copy.
+        #expect(ClipboardPolicy.acceptVisible(clipboard: "the end ofthe line and the next one goes on",
+                                              visibleText: "the end of\n  the line and the next one goes on", concealed: false))
+        // iTerm2 reports skipped cells as NUL instead of spaces.
+        #expect(ClipboardPolicy.acceptVisible(clipboard: "Ask whether a test could use our library.",
+                                              visibleText: "needs.\u{0}Ask\u{0}whether a test could\n  use our library.", concealed: false))
+        #expect(!ClipboardPolicy.acceptVisible(clipboard: "not on screen at all", visibleText: "something else", concealed: false))
+    }
+
     @Test func genericAcceptsRecentTerminalChange() {
         let c = ClipboardPolicy.Change(count: 5, time: now.addingTimeInterval(-10), frontmostBundle: "com.mitchellh.ghostty", concealed: false, ownWrite: false)
         #expect(ClipboardPolicy.acceptGeneric(last: c, currentCount: 5, now: now, window: 30, terminalBundles: terminals))
