@@ -13,7 +13,7 @@ kaju already turns a terminal selection into a comment and sends it safely to th
 1. A markdown file opens in a kaju viewer window, in one of two ways:
    - **Select a path and press ⌃⌥O.** Select a file path in Claude Code's output (for example `docs/plan.md` or `docs/plan.md:42`) and press the open hotkey.
    - **Claude Code opens it.** Claude Code runs `kaju open docs/plan.md`, for example after writing a plan. The user asks for this in their `CLAUDE.md` or with a slash command; kaju does not change Claude Code's settings.
-2. The viewer shows the document rendered: headings, lists, tables, code and task lists. Front matter is shown as a small box at the top. Other Obsidian syntax (callouts, `[[links]]`) shows as plain text in v1.
+2. The viewer shows the document rendered: headings, lists, tables, code and task lists. Obsidian syntax: front matter is shown as a small box at the top, callouts (`> [!note] Title`) as coloured boxes with their title, and `[[note]]`, `[[note|text]]` and `[[note#heading]]` as links. Clicking a `[[link]]` opens that note in another viewer bound to the same pane. `![[embeds]]` show as plain text in v1.
 3. Select text and press ⏎ or ⌃⌥K. The usual comment input opens at the selection, with tags and review mode.
 4. Comments stay highlighted while the review is open. Clicking a highlight shows its card in the review panel.
 5. Send the review as today. Claude Code receives, for each comment, the file, the lines, the quoted text and the comment.
@@ -63,14 +63,20 @@ All parsers are in `KajuCore` with unit tests.
 
 - A `WKWebView` showing one bundled HTML page with [markdown-it](https://github.com/markdown-it/markdown-it) and a small kaju script. markdown-it is vendored as its single-file browser build, a pinned version, with its source URL and SHA-256 recorded in `Resources/viewer/VENDORED.md`. Its licence (MIT) goes into `NOTICE`.
 - The markdown is passed with `callAsyncJavaScript(_:arguments:)`, never by building a script string.
-- markdown-it options: `html: false` (no raw HTML), `linkify: false`. Every custom renderer (front matter box) escapes its text.
+- markdown-it options: `html: false` (no raw HTML), `linkify: false`. Every custom renderer (front matter box, callouts, `[[links]]`) escapes its text.
+- Callouts: a small markdown-it rule turns a blockquote whose first line is `[!type]` (optionally `+` or `-` and a title) into a box styled by type (note, tip, warning, and so on; unknown types look like note). The type must match `[A-Za-z-]{1,20}`; anything else stays a plain blockquote. Folding (`+`/`-`) is shown open. The callout keeps its blockquote's `data-line` range.
+- `[[links]]`: an inline rule renders `[[target#heading|text]]` as a link that shows `text` (or `target`).
+  - **Note index.** The vault root is the nearest folder above the file that contains `.obsidian`, or the file's own folder if there is none. kaju lists the `.md` files under it off the main thread, skipping hidden folders, `node_modules` and `.build`, and stops after 20,000 entries or 1 second; a cut-off index is used as it is. The index is cached per vault and rebuilt when a viewer of that vault reloads.
+  - **Matching** (in `KajuCore`, with tests): case-insensitive; a trailing `.md` is removed; a target containing `/` is matched against the path relative to the vault root; a target that is absolute or contains `..` is rejected before lookup. A name match prefers the file next to the current one, then the shortest path, then the first alphabetically. The result must be a regular `.md` file whose real path (symlinks resolved) is inside the vault root.
+  - **Rendering.** With each render, Swift passes the page the set of targets on the page that resolve, so links that do not resolve are shown struck through and do nothing. Clicking a link sends kaju the target name, never a path; kaju resolves it again before opening.
+  - **`#heading`** scrolls to the first heading whose text matches, case-insensitive; if there is none, the note opens at the top.
 - Network is closed in four ways:
   - the page is loaded with `loadFileURL(_:allowingReadAccessTo:)` limited to the bundled `Resources/viewer/` folder, and a `WKContentRuleList` blocks every load outside that folder; the rule list is compiled before the first load;
   - a Content-Security-Policy in the page: `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'none'`;
   - `WKWebsiteDataStore.nonPersistent()` and `isFraudulentWebsiteWarningEnabled = false` (Safe Browsing makes network requests);
   - images are not loaded in v1; they show their alt text.
-- Links: clicking an `http` or `https` link opens it in the default browser. Every other link does nothing; no other scheme is ever handed to `NSWorkspace`.
-- The page can send kaju exactly three messages, through one `WKScriptMessageHandler`: `selection` (text, line range, rectangle), `link` (an http(s) URL) and `highlight` (an annotation id). None of them can send anything to a terminal; sending stays in the review panel and the comment input.
+- Links: clicking an `http` or `https` link opens it in the default browser. `[[links]]` open as described above. Every other link does nothing; no other scheme is ever handed to `NSWorkspace`.
+- The page can send kaju exactly four messages, through one `WKScriptMessageHandler`: `selection` (text, line range, rectangle), `link` (an http(s) URL), `note` (a `[[link]]` target name) and `highlight` (an annotation id). None of them can send anything to a terminal; sending stays in the review panel and the comment input.
 
 ### Source lines
 
@@ -132,14 +138,14 @@ Delivery is unchanged: comments from the viewer go through the same liveness che
 
 ## Out of scope for v1
 
-Editing the file; other file types; images; callouts, `[[links]]` and `==highlights==` beyond plain text; opening other files from links; find in page; window placement next to the terminal; a Comment button beside the selection; binding a viewer to a pane in terminals other than iTerm2, Terminal.app and tmux.
+Editing the file; other file types; images and `![[embeds]]`; `==highlights==` beyond plain text; opening files from ordinary markdown links; find in page; window placement next to the terminal; a Comment button beside the selection; binding a viewer to a pane in terminals other than iTerm2, Terminal.app and tmux.
 
 ## Phases
 
 Each phase is one commit, checked before the next. Nothing is pushed until the owner has tested the whole feature locally.
 
-1. **Core, tests first.** `Annotation` fields with tolerant decoding; message format with `line N`, ranges, "was lines" and relative paths; path cleaning and resolving; tty-to-pane parsers for iTerm2, Terminal.app, `list-panes` and `list-clients`; socket request checking. Check: `swift test`.
-2. **Viewer and ⌃⌥O.** Hotkey table and ⌃⌥O; window and `WKWebView`; vendored markdown-it; line mapping; front matter; network closed; reload; Dock switching. Check by hand with `Tests/fixtures/viewer.md`: every block's range matches the list; a remote image, an `<img>` and a `<script>` in the source load nothing (checked with Little Snitch or `nettop`); `vscode://` and `file://` links do nothing.
+1. **Core, tests first.** `Annotation` fields with tolerant decoding; message format with `line N`, ranges, "was lines" and relative paths; path cleaning and resolving; `[[link]]` resolving (vault root, shortest match, stays inside the vault); tty-to-pane parsers for iTerm2, Terminal.app, `list-panes` and `list-clients`; socket request checking. Check: `swift test`.
+2. **Viewer and ⌃⌥O.** Hotkey table and ⌃⌥O; window and `WKWebView`; vendored markdown-it; line mapping; front matter, callouts and `[[links]]`; network closed; reload; Dock switching. Check by hand with `Tests/fixtures/viewer.md`: every block's range matches the list; a remote image, an `<img>` and a `<script>` in the source load nothing (checked with Little Snitch or `nettop`); `vscode://` and `file://` links do nothing; `[[links]]` open the right note, show struck through when missing, and never open a file outside the vault (checked with `[[../../etc/hosts]]` and a symlink pointing out of the vault); a vault the size of a home folder does not freeze kaju; `[[Note#Heading]]` scrolls to the heading; a callout with a type like `[!x"y]` shows as a plain blockquote.
 3. **Comments and highlights.** Selection to comment input, ids in the review panel, highlights, line updates after a reload, "text changed". Check by hand: one comment; a review of three comments across two files and the terminal; edit and remove in the review panel; file edited by Claude Code with comments waiting; a pane running a shell gets nothing typed.
 4. **`kaju open`.** Command, socket, peer pid and walk, binding for iTerm2, Terminal.app and tmux, unbound viewer otherwise. Check: two Claude Code sessions open, each `kaju open` binds to its own; from Ghostty the viewer is unbound; another user cannot connect; a second kaju does not take the socket.
 
