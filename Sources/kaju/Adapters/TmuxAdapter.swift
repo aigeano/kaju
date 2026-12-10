@@ -34,6 +34,18 @@ final class TmuxAdapter: TerminalAdapter {
         return (adapter, t)
     }
 
+    /// Wrap a host target around a specific pane (for `kaju open`), whose client is on the host's tty.
+    static func wrap(_ host: TerminalAdapter, _ hostTarget: Target, tmux: Tmux, paneID: String, client: String) -> (TmuxAdapter, Target)? {
+        guard let pane = tmux.pane(id: paneID) else { return nil }
+        var t = hostTarget
+        t.key = "tmux:\(pane.address)"
+        t.label = "tmux \(pane.address)"
+        t.tty = pane.tty
+        t.ref["tmuxPane"] = pane.id
+        t.ref["tmuxClient"] = client
+        return (TmuxAdapter(host: host, hostTarget: hostTarget, tmux: tmux), t)
+    }
+
     func target(app: NSRunningApplication) -> Target? { nil }  // created through wrap()
     func selectionAnchor(_ t: Target, clipboard: String) -> NSPoint? { nil }
 

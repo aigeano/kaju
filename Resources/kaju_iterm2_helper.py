@@ -59,6 +59,15 @@ async def main(connection):
             return {"lines": lines,
                     "area": [win.origin.x + f.origin.x, win.origin.y + f.origin.y, f.size.width, f.size.height],
                     "cols": s.grid_size.width, "rows": s.grid_size.height}
+        if op == "session_for_tty":
+            want = req.get("tty", "")
+            found = []
+            for w in app.terminal_windows:
+                for t in w.tabs:
+                    for s in t.sessions:
+                        if await s.async_get_variable("tty") == want:
+                            found.append({"session": s.session_id, "tty": want})
+            return {"sessions": found}
         if op == "frame":
             return {"frame": await window_frame(session_of(req))}
         if op == "selected":

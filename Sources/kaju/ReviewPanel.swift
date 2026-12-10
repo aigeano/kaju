@@ -26,6 +26,10 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
     var onDiscard: (() -> Void)?
     /// Called when inline editing ends, so the keyboard can go back to the terminal.
     var onEditingEnded: (() -> Void)?
+    /// Called when a card is clicked, to show its highlight in a viewer.
+    var onReveal: ((UUID) -> Void)?
+    /// Document comments whose text was not found after the file changed.
+    var changed = Set<UUID>() { didSet { if changed != oldValue { renderPanel() } } }
 
     private static let savedKey = "trayTopRight"
     private let panelWidth: CGFloat = 360
@@ -69,11 +73,32 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
         renderPanel()
     }
 
-    /// Remove the first `n` comments (the ones that were sent), keeping any added meanwhile.
-    func removeSent(_ n: Int) {
-        items.removeFirst(min(n, items.count))
+    /// Remove the comments that were sent, keeping any added meanwhile.
+    func removeSent(_ ids: Set<UUID>) {
+        items.removeAll { ids.contains($0.id) }
         open.removeAll()
         render()
+    }
+
+    /// New lines for document comments found again after the file changed. Saves only if something changed.
+    func updateLines(_ found: [UUID: (LineRange, Double?)]) {
+        var touched = false
+        for i in items.indices {
+            guard let (lines, mtime) = found[items[i].id] else { continue }
+            if items[i].lines != lines || items[i].confirmedAt != mtime {
+                items[i].lines = lines
+                items[i].confirmedAt = mtime
+                touched = true
+            }
+        }
+        if touched { render() }
+    }
+
+    /// Show a comment's card in full.
+    func reveal(_ id: UUID) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        open.insert(i)
+        renderPanel()
     }
 
     func close() { panel.orderOut(nil) }
@@ -219,6 +244,14 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
         bar.heightAnchor.constraint(equalTo: quote.heightAnchor).isActive = true
 
         var rows: [NSView] = [quoteRow]
+        if let file = item.file {
+            var where_ = (file as NSString).lastPathComponent
+            if let l = item.lines { where_ += l.first == l.last ? ":\(l.first)" : ":\(l.first)-\(l.last)" }
+            if changed.contains(item.id) { where_ += " · text changed" }
+            let loc = makeLabel(where_, Theme.mono(10.5), changed.contains(item.id) ? Theme.ginger : Theme.dim, lines: 1)
+            loc.toolTip = file
+            rows.append(loc)
+        }
         if !item.tag.isEmpty {
             rows.append(makeLabel("# " + item.tag, Theme.mono(11, .semibold), Theme.ginger, lines: 1))
         }
@@ -338,6 +371,7 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
         guard let i = index(of: g) else { return }
         if open.contains(i) { open.remove(i) } else { open.insert(i) }
         renderPanel()
+        if items.indices.contains(i) { onReveal?(items[i].id) }
     }
 
     @objc private func doubleClickCard(_ g: NSClickGestureRecognizer) {
@@ -384,7 +418,7 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
     }
 
     @objc private func remove(_ sender: NSButton) {
-        guard !sending else { return }  // the send in progress counts on the first N comments
+        guard !sending else { return }  // keep the review as it is while it is being sent
         items.remove(at: sender.tag)
         open = Set(open.compactMap { $0 < sender.tag ? $0 : $0 > sender.tag ? $0 - 1 : nil })
         render()

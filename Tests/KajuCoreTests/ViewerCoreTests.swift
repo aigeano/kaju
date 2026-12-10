@@ -261,18 +261,48 @@ import Testing
         #expect(TTYMap.only([("s1", "/dev/ttys005")], tty: "ttys004") == nil)
     }
 
-    @Test func parsesTerminalTabs() {
-        let out = "12\t1\t/dev/ttys003\n12\t2\t/dev/ttys004\nbad line\n"
-        #expect(TTYMap.terminalTabs(out) == [TTYMap.TerminalTab(windowID: 12, index: 1, tty: "/dev/ttys003"),
-                                             TTYMap.TerminalTab(windowID: 12, index: 2, tty: "/dev/ttys004")])
+    @Test func tmuxPaneForTTYAndClients() {
+        var calls: [[String]] = []
+        let shell = Shell { _, args, _ in
+            calls.append(args)
+            if args.contains("list-panes") { return (0, "/dev/ttys010\t%3\tmy session\n/dev/ttys011\t%4\tother\n") }
+            return (0, "/dev/ttys004\t77\n")
+        }
+        let t = Tmux(path: "/fake/tmux", socket: "/tmp/s", shell: shell)
+        #expect(t.pane(forTTY: "ttys010")?.id == "%3")
+        #expect(t.pane(forTTY: "ttys099") == nil)
+        #expect(t.clients(session: "my session") == [.init(tty: "/dev/ttys004", pid: 77)])
+        #expect(calls.last == ["-S", "/tmp/s", "list-clients", "-t", "=my session", "-F", "#{client_tty}\t#{client_pid}"])
     }
 
     @Test func parsesTmuxPanesAndClients() {
         let panes = "/dev/ttys010\t%3\tmy session\n/dev/ttys011\t%4\tother\n"
         #expect(TTYMap.tmuxPanes(panes) == [TTYMap.TmuxPane(tty: "/dev/ttys010", id: "%3", session: "my session"),
                                            TTYMap.TmuxPane(tty: "/dev/ttys011", id: "%4", session: "other")])
-        #expect(TTYMap.tmuxClients("/dev/ttys004\n") == ["/dev/ttys004"])
-        #expect(TTYMap.tmuxClients("/dev/ttys004\n/dev/ttys006\n").count == 2)
+        #expect(TTYMap.tmuxClients("/dev/ttys004\t12\n") == [.init(tty: "/dev/ttys004", pid: 12)])
+        #expect(TTYMap.tmuxClients("/dev/ttys004\t12\n/dev/ttys006\t13\nbad\n/dev/x\tnope\n").count == 2)
         #expect(TTYMap.tmuxClients("").isEmpty)
+    }
+}
+
+@Suite struct WorkingDirectoryTests {
+    @Test func foregroundLeaderAndCwd() {
+        #expect(WorkingDirectory.foregroundLeader(psOutput: "  101   205\n  205   205\n") == 205)
+        #expect(WorkingDirectory.foregroundLeader(psOutput: "  101   205\n") == nil)
+        #expect(WorkingDirectory.cwd(lsofOutput: "p205\nfcwd\nn/Users/me/p\n") == "/Users/me/p")
+        #expect(WorkingDirectory.cwd(lsofOutput: "p205\n") == nil)
+    }
+
+    @Test func usesTheInjectedShell() {
+        let shell = Shell { path, args, _ in
+            path == "/bin/ps" ? (0, "  9   9\n") : (args.contains("9") ? (0, "p9\nn/Users/me/p\n") : (1, ""))
+        }
+        #expect(WorkingDirectory.of(tty: "/dev/ttys004", shell: shell) == "/Users/me/p")
+    }
+
+    @Test func gitRootWalksUp() {
+        let have: Set<String> = ["/Users/me/p/.git"]
+        #expect(WorkingDirectory.gitRoot(from: "/Users/me/p/a/b", exists: { have.contains($0) }) == "/Users/me/p")
+        #expect(WorkingDirectory.gitRoot(from: "/Users/me/q", exists: { have.contains($0) }) == nil)
     }
 }

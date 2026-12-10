@@ -50,6 +50,48 @@ In the review panel: click a card to show it in full, **✎** or double-click to
 
 The input stays open until you finish or clear it. Clicking back into the terminal leaves it in place. It shows only on its own tab (where the terminal allows it) and hides while another app is in front.
 
+### Markdown files
+
+kaju can show a markdown file Claude Code wrote, so you can read it rendered and comment on parts of it.
+
+- **Select a path and press ⌃⌥O.** Select a `.md` path in Claude Code's output and press ⌃⌥O. Relative paths are found from Claude Code's folder, then from its git repository. A `:12` after the path scrolls to line 12.
+- **Ask Claude Code to open it.** Claude Code can run `kaju open <file.md> [--line N]` itself. See [Letting Claude Code open files](#letting-claude-code-open-files).
+
+The viewer renders headings, lists, tables, code, task lists, Obsidian callouts (`> [!note]`) and `[[links]]` to other notes in the same vault. Images show as their alt text. The file reloads when it changes.
+
+Select text in the viewer and press ⌃⌥K to comment on it. The comment names the file and lines, for example `docs/plan.md lines 12-14`. Comments in a review are highlighted in the viewer; click a highlight to find its card. If the file changes and kaju can no longer find the quoted text, the card says so and the message tells Claude Code the lines may have moved.
+
+A viewer is linked to the pane it was opened from. If kaju cannot tell which pane that is (for example, `kaju open` run outside a terminal kaju supports, or tmux with several clients attached), the viewer opens for reading only.
+
+### Letting Claude Code open files
+
+Homebrew puts `kaju` on your `PATH`. With `make install`, add a link in a folder on your `PATH`, for example:
+
+```sh
+sudo ln -s ~/Applications/kaju.app/Contents/MacOS/kaju /usr/local/bin/kaju
+```
+
+Tell Claude Code when to use it, for example with this line in `CLAUDE.md`:
+
+```
+When you write or change a document I should review, run `kaju open <path>`.
+```
+
+Or as a slash command in `.claude/commands/review-doc.md`:
+
+```
+Run `kaju open $ARGUMENTS` so I can review the file in kaju.
+```
+
+`kaju open` talks to kaju over a local socket. If Claude Code's sandbox is on, allow that socket, and allow the command so Claude Code does not ask each time. In `~/.claude/settings.json` (use your own home folder in the path):
+
+```json
+{
+  "permissions": { "allow": ["Bash(kaju open:*)"] },
+  "sandbox": { "network": { "allowUnixSockets": ["/Users/you/Library/Application Support/kaju/kaju.sock"] } }
+}
+```
+
 ## Terminal support
 
 Your shell does not matter. Your terminal does, because terminals differ in what they let other apps see and do.
@@ -115,6 +157,7 @@ kaju's menu-bar menu has **Open config file**, which opens `~/Library/Applicatio
 ```json
 {
   "hotkey": "ctrl+opt+k",
+  "openHotkey": "ctrl+opt+o",
   "tags": ["fix", "question", "nit"],
   "tmuxPath": null,
   "tmuxSocket": null,
@@ -126,7 +169,7 @@ Choose **Reload config** after editing. If the hotkey is taken by another app, t
 
 ## Privacy
 
-kaju makes no network connections. It reads the clipboard to see your selection, never quotes items that password managers mark as concealed, and, in terminals other than iTerm2, Terminal.app and tmux, only uses clipboard changes made while a terminal was in front. Comments are stored on your Mac only while a review is open. The log at `~/Library/Logs/kaju.log` records events, never comment text.
+kaju makes no network connections. The markdown viewer cannot load anything from the network either: it blocks every request outside kaju's own viewer files, shows images as text, and opens web links in your browser only when you click them. It reads the clipboard to see your selection, never quotes items that password managers mark as concealed, and, in terminals other than iTerm2, Terminal.app and tmux, only uses clipboard changes made while a terminal was in front. Comments are stored on your Mac only while a review is open. The log at `~/Library/Logs/kaju.log` records events, never comment text.
 
 ## Licence
 

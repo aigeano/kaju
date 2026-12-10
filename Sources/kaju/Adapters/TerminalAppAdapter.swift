@@ -96,6 +96,17 @@ final class TerminalAppAdapter: TerminalAdapter {
                       pid: app.processIdentifier, tty: f[1], windowID: wid)
     }
 
+    /// The tab whose tty is `tty`, for `kaju open` (a live tty belongs to one tab).
+    func target(tty: String) -> Target? {
+        let dev = "/dev/" + TTYMap.name(tty)
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Terminal").first,
+              let out = onTab(dev, "return (id of w as text) & (character id 9) & (name of w)") else { return nil }
+        let f = out.components(separatedBy: "\t")
+        guard f.count >= 2, let wid = UInt32(f[0]) else { return nil }
+        return Target(key: "terminal:\(dev):\(wid)", label: f[1], bundleID: "com.apple.Terminal",
+                      pid: app.processIdentifier, tty: dev, windowID: wid)
+    }
+
     /// True if a tab with this tty exists in the window with this id.
     func tabExists(tty: String, windowID: CGWindowID) -> Bool {
         onTab(tty, "if (id of w) is \(windowID) then return \"yes\"") == "yes"

@@ -129,6 +129,7 @@ import Testing
         #expect(c.hotkey == "cmd+shift+;")
         #expect(c.tags == ["fix", "question", "nit"])
         #expect(c.clipboardWindowSeconds == 30)
+        #expect(c.openHotkey == "ctrl+opt+o")
     }
 
     @Test func hotkeyParsing() {

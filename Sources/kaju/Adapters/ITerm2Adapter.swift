@@ -176,6 +176,17 @@ final class ITerm2Adapter: TerminalAdapter {
         return target(session: sid, tty: r["tty"] as? String, name: r["name"] as? String, pid: app.processIdentifier)
     }
 
+    /// The one session whose tty is `tty`, for `kaju open`; nil for none or several.
+    func target(tty: String) -> Target? {
+        let dev = "/dev/" + TTYMap.name(tty)
+        guard let r = request("session_for_tty", ["tty": dev]), let list = r["sessions"] as? [[String: Any]] else { return nil }
+        let entries = list.compactMap { d -> (id: String, tty: String)? in
+            guard let id = d["session"] as? String else { return nil }
+            return (id, d["tty"] as? String ?? "")
+        }
+        return TTYMap.only(entries, tty: dev).flatMap { target(session: $0) }
+    }
+
     /// Target for a session named by the right-click menu.
     func target(session sid: String) -> Target? {
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).first,

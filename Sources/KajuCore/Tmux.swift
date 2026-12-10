@@ -63,6 +63,18 @@ public struct Tmux {
         }
     }
 
+    /// The one pane whose tty is `tty`, or nil.
+    public func pane(forTTY tty: String) -> TTYMap.TmuxPane? {
+        guard let out = run(["list-panes", "-a", "-F", TTYMap.tmuxPaneFormat]) else { return nil }
+        let hits = TTYMap.tmuxPanes(out).filter { TTYMap.name($0.tty) == TTYMap.name(tty) }
+        return hits.count == 1 ? hits[0] : nil
+    }
+
+    /// The clients attached to a session.
+    public func clients(session: String) -> [TTYMap.TmuxClient] {
+        run(["list-clients", "-t", "=" + session, "-F", "#{client_tty}\t#{client_pid}"]).map(TTYMap.tmuxClients) ?? []
+    }
+
     /// Text visible in a pane, for the stale-clipboard check.
     public func visibleText(paneID: String) -> String? {
         run(["capture-pane", "-p", "-J", "-t", paneID])

@@ -82,27 +82,12 @@ public enum ProcessWalk {
 
 /// Finding the pane a tty belongs to. kaju binds a viewer only to exactly one match.
 public enum TTYMap {
-    static func name(_ tty: String) -> String { tty.hasPrefix("/dev/") ? String(tty.dropFirst(5)) : tty }
+    public static func name(_ tty: String) -> String { tty.hasPrefix("/dev/") ? String(tty.dropFirst(5)) : tty }
 
     /// The id of the only entry whose tty matches; nil for none or several.
     public static func only(_ entries: [(id: String, tty: String)], tty: String) -> String? {
         let hits = entries.filter { name($0.tty) == name(tty) }
         return hits.count == 1 ? hits[0].id : nil
-    }
-
-    public struct TerminalTab: Equatable {
-        public var windowID: Int
-        public var index: Int
-        public var tty: String
-    }
-
-    /// Terminal.app tabs as "window id<TAB>tab index<TAB>tty" lines.
-    public static func terminalTabs(_ out: String) -> [TerminalTab] {
-        out.split(separator: "\n").compactMap { row in
-            let f = row.split(separator: "\t", omittingEmptySubsequences: false)
-            guard f.count == 3, let w = Int(f[0]), let i = Int(f[1]), !f[2].isEmpty else { return nil }
-            return TerminalTab(windowID: w, index: i, tty: String(f[2]))
-        }
     }
 
     public struct TmuxPane: Equatable {
@@ -121,8 +106,19 @@ public enum TTYMap {
         }
     }
 
-    public static func tmuxClients(_ out: String) -> [String] {
-        out.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    public struct TmuxClient: Equatable {
+        public var tty: String
+        public var pid: pid_t
+        public init(tty: String, pid: pid_t) { self.tty = tty; self.pid = pid }
+    }
+
+    /// `#{client_tty}\t#{client_pid}` rows.
+    public static func tmuxClients(_ out: String) -> [TmuxClient] {
+        out.split(separator: "\n").compactMap { row in
+            let f = row.split(separator: "\t", omittingEmptySubsequences: false)
+            guard f.count == 2, !f[0].isEmpty, let pid = pid_t(f[1]), pid > 0 else { return nil }
+            return TmuxClient(tty: String(f[0]), pid: pid)
+        }
     }
 
 }

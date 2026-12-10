@@ -6,6 +6,8 @@ import Foundation
 public struct Config: Codable, Equatable {
     /// Global hotkey, e.g. "ctrl+opt+k". Modifiers: cmd, ctrl, opt (or alt), shift.
     public var hotkey: String = "ctrl+opt+k"
+    /// Hotkey that opens the selected markdown path in kaju's viewer.
+    public var openHotkey: String = "ctrl+opt+o"
     /// Tags cycled with ⇧⇥ in the comment input.
     public var tags: [String] = ["fix", "question", "nit"]
     /// Absolute path to tmux; found automatically when nil.
@@ -21,6 +23,7 @@ public struct Config: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Config()
         hotkey = try c.decodeIfPresent(String.self, forKey: .hotkey) ?? d.hotkey
+        openHotkey = try c.decodeIfPresent(String.self, forKey: .openHotkey) ?? d.openHotkey
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? d.tags
         tmuxPath = try c.decodeIfPresent(String.self, forKey: .tmuxPath)
         tmuxSocket = try c.decodeIfPresent(String.self, forKey: .tmuxSocket)
