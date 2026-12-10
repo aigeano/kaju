@@ -34,7 +34,7 @@ import Testing
 
     @Test func decodesItemsWithoutTag() throws {
         let c = try JSONDecoder().decode(Annotation.self, from: Data(#"{"quote":"q","comment":"c"}"#.utf8))
-        #expect(c == Annotation(quote: "q", comment: "c", tag: ""))
+        #expect(c.quote == "q" && c.comment == "c" && c.tag == "")
     }
 }
 

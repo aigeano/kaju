@@ -1,30 +1,70 @@
 // Copyright 2026 Sagar Pandey. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
 import Foundation
 
+/// Lines in a file, 1-based and inclusive.
+public struct LineRange: Codable, Equatable {
+    public var first: Int
+    public var last: Int
+    public init(_ first: Int, _ last: Int) { self.first = first; self.last = last }
+}
+
 /// One annotation (a comment): the quoted selection, the comment text and an optional tag.
+/// Comments made in the markdown viewer also carry the file and lines they point at.
 public struct Annotation: Codable, Equatable {
+    public var id: UUID
     public var quote: String
     public var comment: String
     public var tag: String
+    /// Absolute path of the document, for comments made in the viewer.
+    public var file: String?
+    public var lines: LineRange?
+    /// Up to 20 characters around the quote, to tell repeated quotes apart.
+    public var before: String
+    public var after: String
+    /// The file's modification time when `lines` were last confirmed.
+    public var confirmedAt: Double?
 
     public init(quote: String, comment: String, tag: String = "") {
+        id = UUID()
         self.quote = quote
         self.comment = comment
         self.tag = tag
+        before = ""
+        after = ""
     }
 
-    // Tolerant decoding: a review file written without a quote or tag still loads.
+    // Tolerant decoding: a review file written without these fields still loads.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         quote = try c.decodeIfPresent(String.self, forKey: .quote) ?? ""
         comment = try c.decode(String.self, forKey: .comment)
         tag = try c.decodeIfPresent(String.self, forKey: .tag) ?? ""
+        file = try c.decodeIfPresent(String.self, forKey: .file)
+        lines = try c.decodeIfPresent(LineRange.self, forKey: .lines)
+        before = try c.decodeIfPresent(String.self, forKey: .before) ?? ""
+        after = try c.decodeIfPresent(String.self, forKey: .after) ?? ""
+        confirmedAt = try c.decodeIfPresent(Double.self, forKey: .confirmedAt)
     }
 }
 
 public enum Message {
     /// Quote the selection above the comment, markdown style; the tag prefixes the comment.
-    public static func single(_ c: Annotation) -> String {
+    /// A comment on a document starts with its file and lines; the path is made relative
+    /// to `cwd` (Claude Code's working directory) when the file is inside it. `stale`
+    /// marks lines that may have moved since the comment was made.
+    public static func single(_ c: Annotation, cwd: String? = nil, stale: Bool = false) -> String {
+        let text = plain(c)
+        guard let file = c.file else { return text }
+        var head = singleLine(DocPath.display(file, cwd: cwd))
+        if let l = c.lines {
+            let lines = l.first == l.last ? "line \(l.first)" : "lines \(l.first)-\(l.last)"
+            head += stale ? ", was \(lines)" : " \(lines)"
+        }
+        return head + ":\n" + text
+    }
+
+    static func plain(_ c: Annotation) -> String {
         let comment = clean(c.comment)
         let body = c.tag.isEmpty ? comment : "[\(clean(c.tag))] \(comment)"
         let quote = clean(c.quote).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -36,10 +76,11 @@ public enum Message {
     }
 
     /// A whole review as one numbered message.
-    public static func review(_ items: [Annotation]) -> String {
+    public static func review(_ items: [Annotation], cwd: String? = nil,
+                              stale: (Annotation) -> Bool = { _ in false }) -> String {
         var parts = ["Review comments (\(items.count)):"]
         for (i, c) in items.enumerated() {
-            parts.append("\(i + 1).\n" + single(c))
+            parts.append("\(i + 1).\n" + single(c, cwd: cwd, stale: stale(c)))
         }
         return parts.joined(separator: "\n\n")
     }
