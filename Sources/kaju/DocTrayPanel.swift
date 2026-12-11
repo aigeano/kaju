@@ -67,7 +67,7 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
         root.wantsLayer = true
         root.layer?.backgroundColor = Theme.background.cgColor
         root.layer?.cornerRadius = 8
-        root.layer?.borderColor = NSColor(white: 1, alpha: 0.08).cgColor
+        root.layer?.borderColor = Theme.ginger.cgColor
         root.layer?.borderWidth = 1
         root.layer?.masksToBounds = true
         contentView = root
@@ -187,13 +187,13 @@ private final class TrayHeader: NSView {
     override func draw(_ dirtyRect: NSRect) {
         Theme.card.setFill()
         bounds.fill()
-        let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        (title as NSString).draw(at: NSPoint(x: 10, y: 5), withAttributes: [.font: font, .foregroundColor: Theme.dim])
+        let font = Theme.mono(11, .bold)
+        (title as NSString).draw(at: NSPoint(x: 10, y: 5), withAttributes: [.font: font, .foregroundColor: Theme.ginger])
         let t = toggleTitle as NSString
         let tf = NSFont.systemFont(ofSize: 13, weight: .medium)
         let size = t.size(withAttributes: [.font: tf])
         t.draw(at: NSPoint(x: toggleRect.midX - size.width / 2, y: (bounds.height - size.height) / 2),
-               withAttributes: [.font: tf, .foregroundColor: Theme.dim])
+               withAttributes: [.font: tf, .foregroundColor: Theme.ginger])
     }
 
     override func mouseDown(with e: NSEvent) {
@@ -246,12 +246,12 @@ private final class DocRowView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         if hover {
-            NSColor(white: 1, alpha: 0.06).setFill()
+            Theme.ginger.withAlphaComponent(0.12).setFill()
             bounds.fill()
         }
         let textWidth = bounds.width - 10 - 26 - 64
         let name = NSFont.systemFont(ofSize: 12, weight: .medium)
-        let small = NSFont.systemFont(ofSize: 10.5)
+        let small = Theme.mono(10.5)
         let clip = NSMutableParagraphStyle()
         clip.lineBreakMode = .byTruncatingMiddle
         (row.name as NSString).draw(in: NSRect(x: 10, y: 3, width: textWidth, height: 16),
