@@ -1,15 +1,19 @@
 // Copyright 2026 Sagar Pandey. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
 import Foundation
 
-/// A `kaju open` request, as received on kaju's socket. kaju trusts nothing in it
-/// except the file to open; the caller's pane comes from the caller's own process.
+/// A `kaju open` or `kaju track` request, as received on kaju's socket. kaju trusts
+/// nothing in it except the file; the caller's pane comes from the caller's own process.
 public struct OpenRequest: Equatable {
+    /// `open` shows the file; `track` only adds it to the pane's document tray.
+    public enum Op: String, Equatable { case open, track }
+    public var op: Op = .open
     public var path: String
     public var line: Int?
     /// The tmux server socket from the caller's `$TMUX`; checked separately (see `TmuxSocket`).
     public var tmuxSocket: String?
 
-    public init(path: String, line: Int?, tmuxSocket: String?) {
+    public init(op: Op = .open, path: String, line: Int?, tmuxSocket: String?) {
+        self.op = op
         self.path = path
         self.line = line
         self.tmuxSocket = tmuxSocket
@@ -24,10 +28,10 @@ public struct OpenRequest: Equatable {
                              isRegularFile: (String) -> Bool) -> Result<OpenRequest, Failure> {
         guard line.utf8.count <= maxBytes else { return .failure(.tooLong) }
         guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
-              obj["op"] as? String == "open",
+              let op = (obj["op"] as? String).flatMap(Op.init(rawValue:)),
               let raw = obj["path"] as? String, raw.hasPrefix("/") else { return .failure(.badRequest) }
         var lineNo: Int?
-        if let l = obj["line"], !(l is NSNull) {
+        if op == .open, let l = obj["line"], !(l is NSNull) {
             guard let n = l as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
                   n.doubleValue == n.doubleValue.rounded(), (1...10_000_000).contains(n.doubleValue) else {
                 return .failure(.badRequest)
@@ -40,7 +44,7 @@ public struct OpenRequest: Equatable {
         guard isRegularFile(path) else { return .failure(.notFound) }
         guard DocPath.isMarkdown(path) else { return .failure(.notMarkdown) }
         let tmux = (obj["tmux"] as? String)?.split(separator: ",", omittingEmptySubsequences: false).first.map(String.init)
-        return .success(OpenRequest(path: path, line: lineNo, tmuxSocket: tmux?.isEmpty == false ? tmux : nil))
+        return .success(OpenRequest(op: op, path: path, line: lineNo, tmuxSocket: tmux?.isEmpty == false ? tmux : nil))
     }
 }
 
@@ -77,6 +81,28 @@ public enum ProcessWalk {
             p = next
         }
         return nil
+    }
+}
+
+/// The terminal app a process runs under, from its executables up the process tree.
+public enum TerminalKind: Equatable {
+    case iTerm2, terminalApp, unknown
+
+    /// `executable` gives a process's executable path. iTermServer counts as iTerm2: after
+    /// iTerm2 relaunches, restored sessions run under an iTermServer whose parent is launchd.
+    public static func of(_ pid: pid_t, parent: (pid_t) -> pid_t?, executable: (pid_t) -> String?) -> TerminalKind {
+        var p = pid
+        var seen = Set<pid_t>()
+        while p > 1, seen.insert(p).inserted, seen.count <= 64 {
+            if let exe = executable(p) {
+                let name = (exe as NSString).lastPathComponent
+                if exe.hasSuffix(".app/Contents/MacOS/iTerm2") || name.hasPrefix("iTermServer") { return .iTerm2 }
+                if exe.hasSuffix("/Terminal.app/Contents/MacOS/Terminal") { return .terminalApp }
+            }
+            guard let next = parent(p) else { break }
+            p = next
+        }
+        return .unknown
     }
 }
 

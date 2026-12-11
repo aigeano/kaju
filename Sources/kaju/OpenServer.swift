@@ -73,6 +73,8 @@ final class OpenServer {
         let reply: String
         if let line = Self.readLine(c, max: OpenRequest.maxBytes + 1, within: 2) {
             switch OpenRequest.parse(line, isRegularFile: DocPath.isRegularFile) {
+            case .success(let req) where req.op == .track:
+                reply = "error: bad request"   // the document tray is not built yet
             case .success(let req):
                 // Walk the caller's processes before replying, while the caller is still alive.
                 let hit = ProcessWalk.firstTTY(from: pid, parent: Self.parent, tty: Self.tty)
