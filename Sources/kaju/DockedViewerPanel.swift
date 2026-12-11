@@ -11,9 +11,28 @@ enum Levels {
     static let input = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 3)
 }
 
+/// A panel kept over a pane: the docked viewer and the document tray.
+protocol PaneOverlay: AnyObject {
+    var area: NSRect? { get set }
+    var tabShown: Bool { get set }
+    var appShown: Bool { get set }
+    var onScreen: Bool { get set }
+    func applyVisibility()
+}
+
+extension PaneOverlay {
+    /// The terminal window moved without resizing: move along.
+    func shift(by delta: NSPoint) {
+        guard var a = area else { return }
+        a.origin.x += delta.x
+        a.origin.y += delta.y
+        area = a
+    }
+}
+
 /// A bound viewer, docked over the right part of its pane. It never activates kaju:
 /// clicking it makes it the key window while the terminal stays the active app.
-final class DockedViewerPanel: NSPanel, NSWindowDelegate {
+final class DockedViewerPanel: NSPanel, NSWindowDelegate, PaneOverlay {
     private weak var viewer: ViewerController?
     private let header = NSView()
     private let docsButton: NSButton
@@ -137,14 +156,6 @@ final class DockedViewerPanel: NSPanel, NSWindowDelegate {
         if !placed { applyVisibility() }
     }
 
-    /// The terminal window moved without resizing: move along.
-    func shift(by delta: NSPoint) {
-        guard var a = area else { return }
-        a.origin.x += delta.x
-        a.origin.y += delta.y
-        area = a
-    }
-
     func applyVisibility() {
         if tabShown && appShown && onScreen && placed { orderFrontRegardless() } else { orderOut(nil) }
     }
@@ -235,7 +246,7 @@ private final class EdgeHandle: NSView {
     }
 }
 
-/// Keeps a docked viewer on its terminal window. Reads the window's bounds in process
+/// Keeps a pane's overlays (docked viewer, tray) on its terminal window. Reads the window's bounds in process
 /// (CoreGraphics) every quarter second on its own queue, so it never waits behind
 /// AppleScript or the iTerm2 helper on kaju's work queue.
 final class DockFollower {
@@ -246,13 +257,14 @@ final class DockFollower {
     private var fixedID: CGWindowID?
     private var fixedSeen = false
     private var last: NSRect?
-    private weak var panel: DockedViewerPanel?
+    /// The pane's overlays now; read on the main thread.
+    private let overlays: () -> [PaneOverlay]
     private let pid: pid_t
     /// Fetch the content area again, after the window was resized. Called on the main thread.
     private let refreshArea: () -> Void
 
-    init(panel: DockedViewerPanel, pid: pid_t, windowID: CGWindowID?, refreshArea: @escaping () -> Void) {
-        self.panel = panel
+    init(pid: pid_t, windowID: CGWindowID?, overlays: @escaping () -> [PaneOverlay], refreshArea: @escaping () -> Void) {
+        self.overlays = overlays
         self.pid = pid
         fixedID = windowID
         self.windowID = windowID
@@ -277,7 +289,9 @@ final class DockFollower {
     private func tick() {
         if windowID == nil, fixedID == nil {
             // The terminal window: the front-most one of its app that contains the pane's area.
-            let center = DispatchQueue.main.sync { panel?.area.map { NSPoint(x: $0.midX, y: $0.midY) } }
+            let center = DispatchQueue.main.sync { [self] in
+                overlays().lazy.compactMap { $0.area }.first.map { NSPoint(x: $0.midX, y: $0.midY) }
+            }
             guard let center, let id = System.window(of: pid, containing: center) else { return }
             windowID = id
             last = nil
@@ -293,10 +307,11 @@ final class DockFollower {
         let prev = last
         last = st.frame
         DispatchQueue.main.async { [weak self] in
-            guard let self, let p = self.panel else { return }
+            guard let self else { return }
             if let prev, prev != st.frame {
                 if prev.size == st.frame.size {
-                    p.shift(by: NSPoint(x: st.frame.minX - prev.minX, y: st.frame.minY - prev.minY))
+                    let d = NSPoint(x: st.frame.minX - prev.minX, y: st.frame.minY - prev.minY)
+                    for p in self.overlays() { p.shift(by: d) }
                 } else {
                     self.refreshArea()
                 }
@@ -306,8 +321,9 @@ final class DockFollower {
     }
 
     private func setOnScreen(_ on: Bool) {
-        guard let p = panel, p.onScreen != on else { return }
-        p.onScreen = on
-        p.applyVisibility()
+        for p in overlays() where p.onScreen != on {
+            p.onScreen = on
+            p.applyVisibility()
+        }
     }
 }

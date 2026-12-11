@@ -130,6 +130,18 @@ import Testing
         #expect(c.tags == ["fix", "question", "nit"])
         #expect(c.clipboardWindowSeconds == 30)
         #expect(c.openHotkey == "ctrl+opt+o")
+        #expect(c.watchScreen)
+        let off = try JSONDecoder().decode(Config.self, from: Data(#"{"watchScreen":false}"#.utf8))
+        #expect(!off.watchScreen)
+    }
+
+    @Test func saveRoundTrips() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("kaju-config-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var c = Config()
+        c.watchScreen = false
+        c.save(to: url)
+        #expect(Config.load(from: url) == c)
     }
 
     @Test func hotkeyParsing() {

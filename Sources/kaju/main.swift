@@ -8,6 +8,10 @@ signal(SIGPIPE, SIG_IGN)
 if CommandLine.arguments.count > 1 && CommandLine.arguments[1] == "open" {
     exit(OpenCommand.run(Array(CommandLine.arguments.dropFirst(2))))
 }
+// `kaju track`: a Claude Code hook (see the README).
+if CommandLine.arguments.count > 1 && CommandLine.arguments[1] == "track" {
+    exit(TrackCommand.run())
+}
 
 let app = NSApplication.shared
 let delegate = AppDelegate()

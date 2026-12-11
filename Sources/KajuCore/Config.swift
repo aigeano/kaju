@@ -16,6 +16,8 @@ public struct Config: Codable, Equatable {
     public var tmuxSocket: String?
     /// Generic tier: how recent a clipboard change must be to count as a selection.
     public var clipboardWindowSeconds: Double = 30
+    /// Read the front Claude Code pane's screen for markdown paths, for the document tray.
+    public var watchScreen: Bool = true
 
     public init() {}
 
@@ -28,6 +30,7 @@ public struct Config: Codable, Equatable {
         tmuxPath = try c.decodeIfPresent(String.self, forKey: .tmuxPath)
         tmuxSocket = try c.decodeIfPresent(String.self, forKey: .tmuxSocket)
         clipboardWindowSeconds = try c.decodeIfPresent(Double.self, forKey: .clipboardWindowSeconds) ?? d.clipboardWindowSeconds
+        watchScreen = try c.decodeIfPresent(Bool.self, forKey: .watchScreen) ?? d.watchScreen
     }
 
     public static var standardURL: URL {
@@ -48,6 +51,13 @@ public struct Config: Codable, Equatable {
             try? data.write(to: url)
         }
         return c
+    }
+
+    /// Write the config (used by settings changed from the menu).
+    public func save(to url: URL = standardURL) {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(self) { try? data.write(to: url, options: .atomic) }
     }
 }
 

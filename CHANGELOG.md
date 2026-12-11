@@ -4,6 +4,8 @@ All notable changes to kaju. Versions follow [Semantic Versioning](https://semve
 
 ## Unreleased
 
+- Document tray: kaju lists the markdown files of a Claude Code session at the top right of its pane; click one to open it. It finds them by watching the front Claude Code pane's screen (on by default, turn off with **Watch terminal for documents**) and, optionally, through a `kaju track` hook for files Claude Code writes or edits.
+- The viewer opens docked over the right half of its pane and moves with the terminal window, instead of in a separate window. Typing still goes to Claude Code.
 - Markdown viewer: select a `.md` path in Claude Code's output and press ⌃⌥O, or let Claude Code run `kaju open <file>`, to read the file rendered and comment on parts of it. Comments name the file and lines. Supports Obsidian callouts and `[[links]]`.
 - iTerm2: selections are quoted reliably. Before, a selection on a line Claude Code drew with skipped cells, or one that ran over a line break, could fall back to a general comment.
 - ⌘V, ⌘C, ⌘X, ⌘A and ⌘Z now work in the comment box and when editing a comment in the review panel.

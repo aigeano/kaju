@@ -20,12 +20,22 @@ final class PaneSession {
     var areaCheckedAt = Date.distantPast
     /// The document the open comment input quotes from, if it came from a viewer.
     var inputDoc: DocContext?
+    /// The pane's documents (from the hook and the screen) and their tray.
+    var docs = DocList()
+    var tray: DocTrayPanel?
+    /// Claude Code's folder, for showing documents relative to it.
+    var cwd: String?
+    /// Last time Claude Code was seen in front of the pane, and the last check.
+    var claudeSeenAt = Date()
+    var liveCheckedAt = Date.distantPast
+    var livePending = false
 
     init(target: Target, adapter: TerminalAdapter) {
         self.target = target
         self.adapter = adapter
     }
-    var isEmpty: Bool { input == nil && panel == nil && !panelPending && docked == nil }
+    var isEmpty: Bool { input == nil && panel == nil && !panelPending && docked == nil && docs.items.isEmpty && docs.dismissed.isEmpty }
+    var overlays: [PaneOverlay] { [docked?.docked, tray].compactMap { $0 } }
 }
 
 /// Where a comment from the viewer points.
@@ -49,6 +59,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The viewer last in front, so its pane's input and panel stay shown while you type a comment.
     private weak var lastViewer: ViewerController?
     private let openServer = OpenServer()
+    private var watcher: ScreenWatcher!
+    /// `kaju track` paths waiting for their pane lookup, and recent lookups per tty.
+    private var trackQueue = TrackQueue()
+    private var trackPanes: [String: (pane: (TerminalAdapter, Target), at: Date)] = [:]
+    /// Pane lookups for `kaju track`, so they never wait behind the work queue's AppleScript.
+    private let trackLookup = DispatchQueue(label: "kaju.track")
     private var statusItem: NSStatusItem!
     private var iterm: ITerm2Adapter?
     private var terminalApp: TerminalAppAdapter!
@@ -76,8 +92,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerHotkey()
         Log.info("kaju started; hotkey \(hotkeyDisplay) \(hotkeyOK ? "registered" : "UNAVAILABLE"); tmux \(tmux?.path ?? "not found")")
         setUpStatusItem()
-        openServer.handle = { [weak self] req, hit, uid in self?.openRequest(req, caller: hit, uid: uid) ?? "error: kaju is quitting" }
+        openServer.handleOpen = { [weak self] req, caller in self?.openRequest(req, caller: caller) ?? "error: kaju is quitting" }
+        openServer.handleTrack = { [weak self] req, caller in
+            DispatchQueue.main.async { self?.trackRequest(req, caller: caller) }
+        }
         openServer.start()
+        watcher = ScreenWatcher(iterm: { [weak self] in self?.iterm }, terminalApp: terminalApp, tmux: { [weak self] in self?.tmux })
+        watcher.onFound = { [weak self] f in self?.addDocs(f.paths, .mentioned, adapter: f.adapter, target: f.target, cwd: f.cwd) }
         visibilityTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.updateVisibility() }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appActivated(_:)),
                                                           name: NSWorkspace.didActivateApplicationNotification, object: nil)
@@ -176,6 +197,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.isEnabled = false
             m.addItem(item)
         }
+        let watch = item("Watch terminal for documents", #selector(toggleWatch))
+        watch.state = config.watchScreen ? .on : .off
+        m.addItem(watch)
         m.addItem(.separator())
         m.addItem(item("Open Accessibility settings…", #selector(openAccessibility)))
         m.addItem(item("Reset permissions (after an upgrade)", #selector(resetPermissions)))
@@ -198,6 +222,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !openHotkeyOK { w.append("Hotkey \(openHotkeyDisplay) is unavailable (in use, or invalid in config)") }
         if let p = iterm?.problem, ITerm2Adapter.iTermRunning { w.append(p) }
         return w
+    }
+
+    @objc private func toggleWatch() {
+        config.watchScreen.toggle()
+        config.save()
+        Log.info("screen watching \(config.watchScreen ? "on" : "off")")
     }
 
     @objc private func menuComment() {
@@ -583,8 +613,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let s = session(for: bind.0, bind.1)
         if let old = s.docked {   // one docked viewer per pane: the new document replaces it
             s.docked = nil        // detached first, so closing it cannot end the session
-            s.follower?.stop()
-            s.follower = nil
             old.window.close()
         }
         v.highlights = { [weak s, weak v] in
@@ -609,17 +637,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let (adapter, target) = (s.adapter, s.target)   // kept: closing may end the session first
         panel.onEscape = { [weak self] in self?.work.async { adapter.activate(target) } }
-        s.docked = v
-        let follower = DockFollower(panel: panel, pid: s.target.pid, windowID: s.target.windowID) { [weak self, weak s] in
-            if let self, let s { self.refreshDockArea(s) }
+        panel.docs = { [weak self, weak s] in
+            guard let self, let s else { return [] }
+            return s.docs.items.map { ("\(($0.path as NSString).lastPathComponent) · \(self.folderLabel($0.path, cwd: s.cwd))", $0.path) }
         }
-        s.follower = follower
-        follower.start()
+        panel.onPickDoc = { [weak self, weak s] path in
+            guard let self, let s else { return }
+            self.openViewer(path, line: nil, heading: nil, bind: (s.adapter, s.target))
+        }
+        s.docked = v
+        s.tray?.hasViewer = true
+        ensureFollower(s)
         refreshDockArea(s)   // shows the viewer once the pane's area is known
         Log.info("viewer docked for \(s.target.key)")
     }
 
-    /// Fetch the pane's content area (off the main thread) and place its docked viewer.
+    /// Keep the pane's overlays on its terminal window while it has any; stop when it has none.
+    private func ensureFollower(_ s: PaneSession) {
+        if s.overlays.isEmpty {
+            s.follower?.stop()
+            s.follower = nil
+            return
+        }
+        guard s.follower == nil else { return }
+        let f = DockFollower(pid: s.target.pid, windowID: s.target.windowID,
+                             overlays: { [weak s] in s?.overlays ?? [] },
+                             refreshArea: { [weak self, weak s] in if let self, let s { self.refreshDockArea(s) } })
+        s.follower = f
+        f.start()
+    }
+
+    /// Fetch the pane's content area (off the main thread) and place its docked viewer and tray.
     /// At most one fetch at a time per pane, so a continuous resize does not pile them up.
     private func refreshDockArea(_ s: PaneSession) {
         guard !s.areaPending else { s.areaDirty = true; return }
@@ -631,57 +679,164 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 s.areaPending = false
                 if s.areaDirty { self.refreshDockArea(s) }   // the window changed again meanwhile
-                guard let panel = s.docked?.docked else { return }
-                if let area { panel.area = area }
-                panel.applyVisibility()
+                for o in s.overlays {
+                    if let area { o.area = area }
+                    o.applyVisibility()
+                }
             }
         }
     }
 
     /// `kaju open`: bind to the caller's pane if it maps to exactly one, else open unbound.
     /// Called on the socket's queue; the pane lookup runs on the work queue.
-    private func openRequest(_ req: OpenRequest, caller: ProcessWalk.Hit?, uid: uid_t) -> String {
-        let bind = caller.flatMap { hit in work.sync { pane(forTTY: hit.tty, pid: hit.pid, tmuxSocket: req.tmuxSocket, uid: uid) } }
-        Log.info("kaju open: caller tty \(caller == nil ? "none" : "found"), \(bind.map { "bound to \($0.1.key)" } ?? "unbound")")
+    private func openRequest(_ req: OpenRequest, caller: OpenServer.Caller) -> String {
+        let bind = caller.hit.flatMap { hit in
+            work.sync { pane(forTTY: hit.tty, kind: caller.kind, tmuxSocket: req.tmuxSocket, uid: caller.uid) }
+        }
+        Log.info("kaju open: caller tty \(caller.hit == nil ? "none" : "found"), \(bind.map { "bound to \($0.1.key)" } ?? "unbound")")
         DispatchQueue.main.async { self.openViewer(req.path, line: req.line, heading: nil, bind: bind) }
         return bind == nil ? "unbound" : "ok"
     }
 
     /// The one pane with this tty in tmux (attached to exactly one client), iTerm2 or Terminal.app.
-    private func pane(forTTY tty: String, pid: pid_t, tmuxSocket: String?, uid: uid_t) -> (TerminalAdapter, Target)? {
+    private func pane(forTTY tty: String, kind: TerminalKind, tmuxSocket: String?, uid: uid_t, ask: Bool = true) -> (TerminalAdapter, Target)? {
         let socket = TmuxSocket.accept(tmuxSocket, callerUID: uid, socketOwner: TmuxSocket.owner)
         let server = socket.flatMap { s in tmux.map { Tmux(path: $0.path, socket: s) } } ?? tmux
         if let server, let p = server.pane(forTTY: tty) {
             let clients = server.clients(session: p.session)
-            guard clients.count == 1, let host = hostPane(forTTY: clients[0].tty, pid: clients[0].pid) else { return nil }
+            guard clients.count == 1 else { return nil }
+            let clientKind = TerminalKind.of(clients[0].pid, parent: OpenServer.parent, executable: OpenServer.executable)
+            guard let host = hostPane(forTTY: clients[0].tty, kind: clientKind, ask: ask) else { return nil }
             return TmuxAdapter.wrap(host.0, host.1, tmux: server, paneID: p.id, client: clients[0].tty)
         }
-        return hostPane(forTTY: tty, pid: pid)
+        return hostPane(forTTY: tty, kind: kind, ask: ask)
     }
 
-    /// The pane with this tty in the terminal app that `pid` runs under. Only that app is asked,
+    /// The pane with this tty in the terminal app the caller runs under. Only that app is asked,
     /// so kaju never asks Terminal.app (and its Automation prompt) about an iTerm2 session.
-    private func hostPane(forTTY tty: String, pid: pid_t) -> (TerminalAdapter, Target)? {
-        var p = pid
-        for _ in 0..<64 {
-            guard p > 1 else { break }
-            switch NSRunningApplication(processIdentifier: p)?.bundleIdentifier {
-            case "com.googlecode.iterm2":
-                guard let it = iterm, it.available, let t = it.target(tty: tty) else { return nil }
-                return (it, t)
-            case "com.apple.Terminal":
-                return terminalApp.target(tty: tty).map { (terminalApp, $0) }
-            default:
-                // Sessions restored after iTerm2 relaunched run under an iTermServer whose parent is launchd.
-                if OpenServer.executable(p).map({ ($0 as NSString).lastPathComponent.hasPrefix("iTermServer") }) == true {
-                    guard let it = iterm, it.available, let t = it.target(tty: tty) else { return nil }
-                    return (it, t)
-                }
-                guard let next = OpenServer.parent(p) else { return nil }
-                p = next
+    private func hostPane(forTTY tty: String, kind: TerminalKind, ask: Bool = true) -> (TerminalAdapter, Target)? {
+        switch kind {
+        case .iTerm2:
+            guard let it = iterm, it.available, let t = it.target(tty: tty) else { return nil }
+            return (it, t)
+        case .terminalApp:
+            return terminalApp.target(tty: tty, ask: ask).map { (terminalApp, $0) }
+        case .unknown:
+            return nil
+        }
+    }
+
+    // MARK: document tray
+
+    /// `kaju track`: queue the path for its tty; the first path of a burst starts one pane lookup,
+    /// which then adds every path queued for that tty meanwhile.
+    private func trackRequest(_ req: OpenRequest, caller: OpenServer.Caller) {
+        guard let tty = caller.hit?.tty, trackQueue.add(req.path, tty: tty) else { return }
+        trackPanes = trackPanes.filter { Date().timeIntervalSince($0.value.at) < 30 }
+        if let c = trackPanes[tty] {
+            finishTrack(tty, c.pane)
+            return
+        }
+        trackLookup.async { [self] in
+            // Never prompt from a hook: Terminal.app is asked only if kaju may already control it.
+            let p = pane(forTTY: tty, kind: caller.kind, tmuxSocket: req.tmuxSocket, uid: caller.uid, ask: false)
+            DispatchQueue.main.async {
+                if let p { self.trackPanes[tty] = (p, Date()) }
+                self.finishTrack(tty, p)
             }
         }
-        return nil
+    }
+
+    private func finishTrack(_ tty: String, _ pane: (TerminalAdapter, Target)?) {
+        let paths = trackQueue.take(tty: tty)
+        guard let (a, t) = pane else { Log.info("kaju track: no Claude Code pane found for the caller"); return }
+        addDocs(paths, .edited, adapter: a, target: t, cwd: nil)
+    }
+
+    /// Add resolved document paths to a pane's tray.
+    private func addDocs(_ paths: [String], _ source: DocList.Source, adapter: TerminalAdapter, target: Target, cwd: String?) {
+        let s = sessions[target.key] ?? session(for: adapter, target)
+        let wasEmpty = s.docs.items.isEmpty
+        if let cwd { s.cwd = cwd }
+        var changed = false
+        let now = Date().timeIntervalSince1970
+        for p in paths where s.docs.add(p, source, at: now) { changed = true }
+        guard changed else { return }
+        if wasEmpty {
+            s.claudeSeenAt = Date()
+            s.liveCheckedAt = .distantPast   // fetch the cwd for folder labels soon
+        }
+        if source == .edited { Log.info("tray: \(paths.count) edited document(s) for \(target.key)") }
+        docsChanged(s)
+    }
+
+    /// Show the pane's documents in its tray, creating or removing the tray as needed.
+    private func docsChanged(_ s: PaneSession) {
+        if s.docs.items.isEmpty {
+            s.tray?.orderOut(nil)
+            s.tray = nil
+            ensureFollower(s)
+            cleanUp(s)
+            return
+        }
+        let tray = s.tray ?? {
+            let t = DocTrayPanel()
+            t.onOpen = { [weak self, weak s] path in
+                guard let self, let s else { return }
+                self.openViewer(path, line: nil, heading: nil, bind: (s.adapter, s.target))
+            }
+            t.onDismiss = { [weak self, weak s] path in
+                guard let self, let s else { return }
+                s.docs.dismiss(path)
+                self.docsChanged(s)
+            }
+            s.tray = t
+            return t
+        }()
+        tray.hasViewer = s.docked != nil
+        tray.rows = s.docs.items.map {
+            DocTrayPanel.Row(path: $0.path, name: ($0.path as NSString).lastPathComponent,
+                             folder: folderLabel($0.path, cwd: s.cwd), edited: $0.source == .edited)
+        }
+        if tray.area == nil || s.follower == nil {
+            ensureFollower(s)
+            refreshDockArea(s)
+        }
+        tray.applyVisibility()
+    }
+
+    /// A document's folder, relative to Claude Code's folder when inside it.
+    private func folderLabel(_ path: String, cwd: String?) -> String {
+        let dir = (path as NSString).deletingLastPathComponent
+        if let cwd, dir == cwd { return "./" }
+        if let cwd, dir.hasPrefix(cwd + "/") { return String(dir.dropFirst(cwd.count + 1)) + "/" }
+        return (dir as NSString).abbreviatingWithTildeInPath + "/"
+    }
+
+    /// Forget a pane's documents once Claude Code has not been in front for 30 s (or its tty is gone).
+    /// Liveness is checked at most every 10 s per pane, on the work queue.
+    private func checkDocsLifetime(_ s: PaneSession) {
+        guard !s.docs.items.isEmpty || !s.docs.dismissed.isEmpty, !s.livePending, Date().timeIntervalSince(s.liveCheckedAt) >= 10 else { return }
+        s.livePending = true
+        s.liveCheckedAt = Date()
+        let (a, t) = (s.adapter, s.target)
+        work.async {
+            let ttyExists = t.tty.map { FileManager.default.fileExists(atPath: $0) } ?? true
+            let alive = ttyExists && (a.isClaudeRunning(t) ?? true)
+            let cwd = alive ? t.tty.flatMap { WorkingDirectory.of(tty: $0) } : nil
+            DispatchQueue.main.async {
+                s.livePending = false
+                if alive {
+                    s.claudeSeenAt = Date()
+                    if let cwd, cwd != s.cwd { s.cwd = cwd; self.docsChanged(s) }
+                } else if Date().timeIntervalSince(s.claudeSeenAt) >= 30 || !ttyExists {
+                    Log.info("tray cleared for \(t.key): Claude Code is gone")
+                    s.docs.clear()
+                    self.watcher.forget(t.key)
+                    self.docsChanged(s)
+                }
+            }
+        }
     }
 
     /// A [[link]] clicked in a viewer: open that note, bound to the same pane.
@@ -700,9 +855,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func viewerClosed(_ v: ViewerController) {
         viewers.removeAll { $0 === v }
         if let key = v.sessionKey, let s = sessions[key], s.docked === v {
-            s.follower?.stop()
-            s.follower = nil
             s.docked = nil
+            s.tray?.hasViewer = false
+            ensureFollower(s)
             cleanUp(s)
         }
         updateDockPolicy()
@@ -767,8 +922,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var visibilityBusy = false
 
     private func updateVisibility() {
-        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let front = frontApp?.processIdentifier
         let me = ProcessInfo.processInfo.processIdentifier
+        if config.watchScreen, let frontApp, front != me { watcher.tick(front: frontApp) }
         let group = DispatchGroup()
         // While a viewer is in front, show only its own pane's input and panel.
         let key = NSApp.keyWindow
@@ -778,23 +935,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var appShown = front == s.target.pid || front == me
             if let vk = viewerKey {
                 appShown = vk == s.target.key
-                if appShown { s.input?.tabShown = true; s.panel?.tabShown = true; s.docked?.docked?.tabShown = true }
+                if appShown { s.input?.tabShown = true; s.panel?.tabShown = true; s.overlays.forEach { $0.tabShown = true } }
             }
-            let dock = s.docked?.docked
+            checkDocsLifetime(s)
+            let overlays = s.overlays
             s.input?.appShown = appShown
             s.panel?.appShown = appShown
-            dock?.appShown = appShown
+            for o in overlays { o.appShown = appShown }
             if !appShown || front == me {
                 s.input?.applyVisibility()
                 s.panel?.applyVisibility()
-                dock?.applyVisibility()
+                overlays.forEach { $0.applyVisibility() }
                 continue
             }
             // Skip the tab check while the previous one is still running, so slow
             // answers (a busy helper, AppleScript) never pile up ahead of hotkeys.
             if visibilityBusy { continue }
             let (a, t) = (s.adapter, s.target)
-            let checkArea = dock != nil && Date().timeIntervalSince(s.areaCheckedAt) >= 5
+            let checkArea = !overlays.isEmpty && Date().timeIntervalSince(s.areaCheckedAt) >= 5
             if checkArea { s.areaCheckedAt = Date() }
             group.enter()
             work.async {
@@ -805,10 +963,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async {
                     s.input?.tabShown = selected
                     s.panel?.tabShown = selected
-                    if let dock {
-                        dock.tabShown = selected
-                        if let area { dock.area = area }
-                        dock.applyVisibility()
+                    for o in overlays {
+                        o.tabShown = selected
+                        if let area { o.area = area }
+                        o.applyVisibility()
                     }
                     s.input?.applyVisibility()
                     s.panel?.applyVisibility()

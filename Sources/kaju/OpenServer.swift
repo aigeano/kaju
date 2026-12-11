@@ -12,11 +12,24 @@ final class OpenServer {
             .appendingPathComponent("kaju/kaju.sock").path
     }
 
-    /// Bind the request to a pane (called on kaju's work queue) and open the viewer.
-    var handle: ((OpenRequest, ProcessWalk.Hit?, uid_t) -> String)?
+    /// The caller, found right after `accept` while it still runs: its tty and the terminal
+    /// app it runs under. Later lookups use these, never the pid, since `kaju track` exits at once.
+    struct Caller {
+        var hit: ProcessWalk.Hit?
+        var kind: TerminalKind
+        var uid: uid_t
+    }
+
+    /// `open`: bind to a pane and open the viewer (called on the serial open queue); returns the reply.
+    var handleOpen: ((OpenRequest, Caller) -> String)?
+    /// `track`: add a document to the caller's tray (called after `ok` was sent).
+    var handleTrack: ((OpenRequest, Caller) -> Void)?
 
     private var listener: Int32 = -1
-    private let queue = DispatchQueue(label: "kaju.open-server")
+    private let openQueue = DispatchQueue(label: "kaju.open-server")
+    private let readers = DispatchQueue(label: "kaju.open-read", attributes: .concurrent)
+    /// At most this many connections are read at once; more are closed.
+    private let slots = DispatchSemaphore(value: 8)
 
     func start() {
         let path = Self.socketPath
@@ -57,37 +70,55 @@ final class OpenServer {
                 if errno == EMFILE || errno == ENFILE { usleep(200_000) }
                 continue
             }
-            queue.async { [weak self] in
-                self?.serve(c)
-                Darwin.close(c)
+            guard let caller = Self.caller(c) else { Darwin.close(c); continue }
+            guard slots.wait(timeout: .now()) == .success else { Darwin.close(c); continue }
+            readers.async { [weak self] in
+                guard let self else { Darwin.close(c); return }
+                self.read(c, caller) { [weak self] in self?.slots.signal() }
             }
         }
     }
 
-    private func serve(_ c: Int32) {
+    /// Same user only; the peer's tty and terminal app, walked in process (sysctl).
+    private static func caller(_ c: Int32) -> Caller? {
         var uid: uid_t = 0, gid: gid_t = 0
-        guard getpeereid(c, &uid, &gid) == 0, uid == getuid() else { return }
+        guard getpeereid(c, &uid, &gid) == 0, uid == getuid() else { return nil }
         var pid: pid_t = 0
         var len = socklen_t(MemoryLayout<pid_t>.size)
-        guard getsockopt(c, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) == 0, pid > 0 else { return }
-        let reply: String
-        if let line = Self.readLine(c, max: OpenRequest.maxBytes + 1, within: 2) {
-            switch OpenRequest.parse(line, isRegularFile: DocPath.isRegularFile) {
-            case .success(let req) where req.op == .track:
-                reply = "error: bad request"   // the document tray is not built yet
-            case .success(let req):
-                // Walk the caller's processes before replying, while the caller is still alive.
-                let hit = ProcessWalk.firstTTY(from: pid, parent: Self.parent, tty: Self.tty)
-                reply = handle?(req, hit, uid) ?? "error: kaju is not ready"
-            case .failure(.tooLong): reply = "error: request too long"
-            case .failure(.notMarkdown): reply = "error: not a markdown file (.md or .markdown)"
-            case .failure(.notFound): reply = "error: file not found"
-            case .failure(.badRequest): reply = "error: bad request"
-            }
-        } else {
-            reply = "error: no request"
+        guard getsockopt(c, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) == 0, pid > 0 else { return nil }
+        return Caller(hit: ProcessWalk.firstTTY(from: pid, parent: parent, tty: tty),
+                      kind: TerminalKind.of(pid, parent: parent, executable: executable), uid: uid)
+    }
+
+    /// Read one request (2 s at most) and hand it on. Closes the connection, then calls `done`
+    /// (so an `open` waiting for its turn still counts against the connection cap).
+    private func read(_ c: Int32, _ caller: Caller, done: @escaping () -> Void) {
+        var handedOn = false
+        defer { if !handedOn { done() } }
+        guard let line = Self.readLine(c, max: OpenRequest.maxBytes + 1, within: 2) else {
+            Self.reply(c, "error: no request")
+            return
         }
-        _ = (reply + "\n").withCString { send(c, $0, strlen($0), 0) }
+        switch OpenRequest.parse(line, isRegularFile: DocPath.isRegularFile) {
+        case .success(let req) where req.op == .track:
+            Self.reply(c, "ok")
+            if caller.hit != nil { handleTrack?(req, caller) }
+        case .success(let req):
+            handedOn = true
+            openQueue.async { [weak self] in
+                Self.reply(c, self?.handleOpen?(req, caller) ?? "error: kaju is not ready")
+                done()
+            }
+        case .failure(.tooLong): Self.reply(c, "error: request too long")
+        case .failure(.notMarkdown): Self.reply(c, "error: not a markdown file (.md or .markdown)")
+        case .failure(.notFound): Self.reply(c, "error: file not found")
+        case .failure(.badRequest): Self.reply(c, "error: bad request")
+        }
+    }
+
+    private static func reply(_ c: Int32, _ text: String) {
+        _ = (text + "\n").withCString { send(c, $0, strlen($0), 0) }
+        Darwin.close(c)
     }
 
     // MARK: helpers shared with the command
@@ -200,5 +231,47 @@ enum OpenCommand {
             FileHandle.standardError.write(Data("kaju: \(reply.hasPrefix("error: ") ? String(reply.dropFirst(7)) : reply)\n".utf8))
             return 1
         }
+    }
+}
+
+/// `kaju track`: a Claude Code `PostToolUse` hook. Reads the hook's JSON on stdin and, for a
+/// markdown file written or edited, tells the running kaju so it shows in the pane's tray.
+/// Never prints, always exits 0, and gives up after about a second, so it never holds up Claude Code.
+enum TrackCommand {
+    static func run() -> Int32 {
+        let deadline = Date().addingTimeInterval(0.9)
+        // Read stdin to the end (up to 16 MB) on another thread, so a slow pipe cannot pass the deadline.
+        let done = DispatchSemaphore(value: 0)
+        var input = Data()
+        Thread.detachNewThread {
+            var data = Data()
+            var buf = [UInt8](repeating: 0, count: 65536)
+            while data.count < 16 << 20 {
+                let n = Darwin.read(0, &buf, buf.count)
+                if n <= 0 { break }
+                data.append(buf, count: n)
+            }
+            input = data
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + deadline.timeIntervalSinceNow) == .success,
+              let file = HookInput.filePath(input) else { return 0 }
+        let abs = URL(fileURLWithPath: file.hasPrefix("/") ? file : FileManager.default.currentDirectoryPath + "/" + file).standardized.path
+        guard DocPath.isMarkdown(abs) else { return 0 }
+        var req: [String: Any] = ["op": "track", "path": abs]
+        if let t = ProcessInfo.processInfo.environment["TMUX"], !t.isEmpty { req["tmux"] = t }
+        guard let json = try? JSONSerialization.data(withJSONObject: req) else { return 0 }
+        let fd = OpenServer.connect(OpenServer.socketPath)
+        guard fd >= 0 else { return 0 }   // kaju is not running
+        defer { Darwin.close(fd) }
+        let left = max(0.01, min(0.3, deadline.timeIntervalSinceNow))
+        var tv = timeval(tv_sec: 0, tv_usec: Int32(left * 1_000_000))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        let out = json + Data([0x0A])
+        _ = out.withUnsafeBytes { send(fd, $0.baseAddress, out.count, 0) }
+        // Wait briefly for the reply, so kaju has walked to this process's terminal before it exits.
+        let wait = deadline.timeIntervalSinceNow
+        if wait > 0 { _ = OpenServer.readLine(fd, max: 64, within: wait) }
+        return 0
     }
 }
