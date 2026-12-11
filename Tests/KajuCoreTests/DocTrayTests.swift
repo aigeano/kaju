@@ -79,6 +79,7 @@ import Testing
         for i in 0..<25 { l.add("/\(i).md", .mentioned, at: Double(i)) }
         #expect(l.items.count == DocList.cap)
         #expect(l.items.first?.path == "/24.md")
+        #expect(l.items.last?.path == "/5.md")   // newest first, the oldest five dropped
         l.dismiss("/24.md")
         let r5 = l.add("/24.md", .mentioned, at: 30)
         #expect(!r5)         // stays gone on mentions
@@ -88,6 +89,20 @@ import Testing
         l.dismiss("/23.md")
         l.clear()
         #expect(l.items.isEmpty && l.dismissed.isEmpty)
+    }
+
+    @Test func dismissAllKeepsThemOutUntilEdited() {
+        var l = DocList()
+        l.add("/a.md", .mentioned, at: 1)
+        l.add("/b.md", .edited, at: 2)
+        l.dismissAll()
+        #expect(l.items.isEmpty)
+        let again = l.add("/a.md", .mentioned, at: 3)
+        #expect(!again)
+        let fresh = l.add("/c.md", .mentioned, at: 4)
+        #expect(fresh)
+        let edited = l.add("/b.md", .edited, at: 5)
+        #expect(edited && l.items.map(\.path) == ["/b.md", "/c.md"])
     }
 }
 

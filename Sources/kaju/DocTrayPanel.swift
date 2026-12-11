@@ -22,6 +22,7 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
     var rows: [Row] = [] { didSet { if rows != oldValue { rebuild() } } }
     var onOpen: ((String) -> Void)?
     var onDismiss: ((String) -> Void)?
+    var onClear: (() -> Void)?
 
     static let minWidth: CGFloat = 200
     static let maxWidth: CGFloat = 720
@@ -95,6 +96,8 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
             Self.collapsed.toggle()
             self?.rebuild()
         }
+        header.showsClear = !collapsed
+        header.onClear = { [weak self] in self?.onClear?() }
         header.onDrag = { [weak self] d in self?.drag(by: d) }
         header.onDragEnd = { [weak self] in self?.saveOffset() }
         header.autoresizingMask = [.width]
@@ -171,6 +174,8 @@ private final class TrayHeader: NSView {
     var title = "" { didSet { needsDisplay = true } }
     var toggleTitle = "−"
     var onToggle: (() -> Void)?
+    var showsClear = false
+    var onClear: (() -> Void)?
     var onDrag: ((NSPoint) -> Void)?
     var onDragEnd: (() -> Void)?
     private var last: NSPoint?
@@ -183,10 +188,18 @@ private final class TrayHeader: NSView {
         needsDisplay = true
     }
     private var toggleRect: NSRect { NSRect(x: bounds.maxX - 26, y: 0, width: 26, height: bounds.height) }
+    private var clearRect: NSRect { NSRect(x: bounds.maxX - 26 - 48, y: 0, width: 48, height: bounds.height) }
 
     override func draw(_ dirtyRect: NSRect) {
         Theme.card.setFill()
         bounds.fill()
+        if showsClear {
+            let c = "Clear" as NSString
+            let cf = Theme.mono(10.5)
+            let cs = c.size(withAttributes: [.font: cf])
+            c.draw(at: NSPoint(x: clearRect.maxX - cs.width - 4, y: (bounds.height - cs.height) / 2),
+                   withAttributes: [.font: cf, .foregroundColor: Theme.dim])
+        }
         let font = Theme.mono(11, .bold)
         (title as NSString).draw(at: NSPoint(x: 10, y: 5), withAttributes: [.font: font, .foregroundColor: Theme.ginger])
         let t = toggleTitle as NSString
@@ -210,7 +223,11 @@ private final class TrayHeader: NSView {
 
     override func mouseUp(with e: NSEvent) {
         if dragged { onDragEnd?() }
-        else if toggleRect.contains(convert(e.locationInWindow, from: nil)) { onToggle?() }
+        else {
+            let p = convert(e.locationInWindow, from: nil)
+            if toggleRect.contains(p) { onToggle?() }
+            else if showsClear && clearRect.contains(p) { onClear?() }
+        }
         last = nil
     }
 }

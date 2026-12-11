@@ -790,6 +790,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 s.docs.dismiss(path)
                 self.docsChanged(s)
             }
+            t.onClear = { [weak self, weak s] in
+                guard let self, let s else { return }
+                s.docs.dismissAll()
+                self.docsChanged(s)
+            }
             s.tray = t
             return t
         }()

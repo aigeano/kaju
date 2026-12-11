@@ -79,6 +79,12 @@ public struct DocList: Equatable {
         dismissed.insert(path)
     }
 
+    /// The tray's Clear button: remove every document until it is next edited.
+    public mutating func dismissAll() {
+        dismissed.formUnion(items.map(\.path))
+        items.removeAll()
+    }
+
     public mutating func clear() {
         items.removeAll()
         dismissed.removeAll()
