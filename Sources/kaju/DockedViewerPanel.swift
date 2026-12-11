@@ -237,9 +237,11 @@ final class DockedViewerPanel: NSPanel, NSWindowDelegate, PaneOverlay {
 }
 
 /// The left edge of a docked viewer: drag to change its width.
-private final class EdgeHandle: NSView {
+final class EdgeHandle: NSView {
     var onDrag: ((CGFloat) -> Void)?
     override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {}
     override func mouseDragged(with event: NSEvent) {
         guard let w = window else { return }
         onDrag?(w.convertPoint(toScreen: event.locationInWindow).x)

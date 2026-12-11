@@ -23,7 +23,8 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
     var onOpen: ((String) -> Void)?
     var onDismiss: ((String) -> Void)?
 
-    static let width: CGFloat = 300
+    static let minWidth: CGFloat = 200
+    static let maxWidth: CGFloat = 720
     static let chipWidth: CGFloat = 96
     static let headerHeight: CGFloat = 24
     static let rowHeight: CGFloat = 36
@@ -31,6 +32,12 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
 
     private static let offsetKey = "docTrayOffset"
     private static let collapsedKey = "docTrayCollapsed"
+    private static let widthKey = "docTrayWidth"
+    /// Width of the open tray, set by dragging its left edge; shared by all trays.
+    static var width: CGFloat {
+        get { min(maxWidth, max(minWidth, CGFloat(UserDefaults.standard.object(forKey: widthKey) as? Double ?? 300))) }
+        set { UserDefaults.standard.set(Double(min(maxWidth, max(minWidth, newValue))), forKey: widthKey) }
+    }
     /// Offset of the tray's top-right corner from the content area's top-right corner, shared by all trays.
     static var offset: NSPoint {
         get {
@@ -77,7 +84,7 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
         let collapsed = Self.collapsed
         let width = collapsed ? Self.chipWidth : Self.width
         let header = TrayHeader(frame: NSRect(x: 0, y: 0, width: width, height: Self.headerHeight))
-        header.title = collapsed ? "\(rows.count) doc\(rows.count == 1 ? "" : "s")" : "Documents"
+        header.title = collapsed ? "\(rows.count) doc\(rows.count == 1 ? "" : "s")" : "Documents · \(rows.count)"
         header.toggleTitle = collapsed ? "+" : "−"
         header.onToggle = { [weak self] in
             Self.collapsed.toggle()
@@ -85,6 +92,7 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
         }
         header.onDrag = { [weak self] d in self?.drag(by: d) }
         header.onDragEnd = { [weak self] in self?.saveOffset() }
+        header.autoresizingMask = [.width]
         root.addSubview(header)
         var height = Self.headerHeight
         if !collapsed {
@@ -93,16 +101,23 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
             scroll.drawsBackground = false
             scroll.hasVerticalScroller = CGFloat(rows.count) * Self.rowHeight > Self.maxListHeight
             scroll.scrollerStyle = .overlay
+            scroll.autoresizingMask = [.width]
             let list = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: CGFloat(rows.count) * Self.rowHeight))
             for (i, r) in rows.enumerated() {
                 let v = DocRowView(frame: NSRect(x: 0, y: CGFloat(i) * Self.rowHeight, width: width, height: Self.rowHeight), row: r)
+                v.autoresizingMask = [.width]
                 v.onOpen = { [weak self] in self?.onOpen?(r.path) }
                 v.onDismiss = { [weak self] in self?.onDismiss?(r.path) }
                 list.addSubview(v)
             }
+            list.autoresizingMask = [.width]
             scroll.documentView = list
             root.addSubview(scroll)
             height += listHeight
+            // The left edge: drag to change the width; the right edge stays put.
+            let edge = EdgeHandle(frame: NSRect(x: 0, y: 0, width: 5, height: height))
+            edge.onDrag = { [weak self] x in self?.resize(toLeftEdge: x) }
+            root.addSubview(edge)
         }
         let top = frame.maxY, right = frame.maxX
         setFrame(NSRect(x: right - width, y: top - height, width: width, height: height), display: true)
@@ -124,6 +139,13 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
         y = min(max(y, screen.minY), screen.maxY - size.height)
         let f = NSRect(x: x, y: y, width: size.width, height: size.height)
         if f != frame { setFrame(f, display: true) }
+    }
+
+    private func resize(toLeftEdge x: CGFloat) {
+        let w = min(Self.maxWidth, max(Self.minWidth, (frame.maxX - x).rounded()))
+        guard w != Self.width else { return }
+        Self.width = w
+        setFrame(NSRect(x: frame.maxX - w, y: frame.minY, width: w, height: frame.height), display: true)
     }
 
     private func drag(by d: NSPoint) {
@@ -153,6 +175,10 @@ private final class TrayHeader: NSView {
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsDisplay = true
+    }
     private var toggleRect: NSRect { NSRect(x: bounds.maxX - 26, y: 0, width: 26, height: bounds.height) }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -192,6 +218,10 @@ private final class DocRowView: NSView {
     var onDismiss: (() -> Void)?
     private let row: DocTrayPanel.Row
     private var hover = false { didSet { needsDisplay = true } }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsDisplay = true
+    }
 
     init(frame: NSRect, row: DocTrayPanel.Row) {
         self.row = row
