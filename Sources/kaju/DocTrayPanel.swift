@@ -268,7 +268,7 @@ private final class DocRowView: NSView {
         }
         let textWidth = bounds.width - 10 - 26 - 64
         let name = NSFont.systemFont(ofSize: 12, weight: .medium)
-        let small = Theme.mono(10.5)
+        let small = NSFont.systemFont(ofSize: 10.5)   // the monospaced system font crashes CoreText when truncated
         let clip = NSMutableParagraphStyle()
         clip.lineBreakMode = .byTruncatingMiddle
         (row.name as NSString).draw(in: NSRect(x: 10, y: 3, width: textWidth, height: 16),
