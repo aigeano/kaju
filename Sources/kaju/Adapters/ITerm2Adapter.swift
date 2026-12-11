@@ -230,6 +230,30 @@ final class ITerm2Adapter: TerminalAdapter {
         return NSRect(x: f[0], y: f[1], width: f[2], height: f[3])
     }
 
+    /// The session's own area (its split, without title bar or tabs).
+    func contentArea(_ t: Target) -> NSRect? {
+        guard let sid = t.ref["session"], let r = request("area", ["session": sid]),
+              let f = r["area"] as? [Double], f.count == 4,
+              let wf = r["window"] as? [Double], wf.count == 4 else { return nil }
+        var area = NSRect(x: f[0], y: f[1], width: f[2], height: f[3])
+        let window = NSRect(x: wf[0], y: wf[1], width: wf[2], height: wf[3])
+        // With some themes iTerm2 draws its tab bar as a separate thin window over the top of
+        // the session's window; keep the viewer below the lowest such bar inside that window.
+        var top = area.maxY
+        for w in System.windows() where (w[kCGWindowOwnerPID as String] as? pid_t) == t.pid {
+            guard let b = w[kCGWindowBounds as String] as? [String: CGFloat],
+                  let r = CGRect(dictionaryRepresentation: b as CFDictionary) else { continue }
+            let bar = System.cocoaRect(fromTopLeft: r)
+            let inside = bar.minX >= window.minX - 2 && bar.maxX <= window.maxX + 2 && bar.maxY <= window.maxY + 2
+            if inside, bar.height < 120, bar.width >= window.width * 0.5, bar.maxY >= area.maxY - 2,
+               bar.minY > area.minY, bar.minY < top {
+                top = bar.minY
+            }
+        }
+        area.size.height = max(0, top - area.minY)
+        return area
+    }
+
     func isTabSelected(_ t: Target) -> Bool {
         guard let sid = t.ref["session"] else { return false }
         return request("selected", ["session": sid], timeout: 1)?["selected"] as? Bool ?? false

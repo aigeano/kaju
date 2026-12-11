@@ -68,7 +68,7 @@ final class CommentInput: NSObject, NSTextFieldDelegate {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
-        panel.level = .floating
+        panel.level = Levels.input
         panel.isReleasedWhenClosed = false
 
         box.wantsLayer = true

@@ -54,6 +54,7 @@ final class TmuxAdapter: TerminalAdapter {
     }
 
     func windowFrame(_ t: Target) -> NSRect? { host.windowFrame(hostTarget) }
+    func contentArea(_ t: Target) -> NSRect? { host.contentArea(hostTarget) }
 
     /// Host tab selected AND the pane's tmux window is the active one.
     func isTabSelected(_ t: Target) -> Bool {

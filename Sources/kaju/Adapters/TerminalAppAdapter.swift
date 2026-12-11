@@ -126,6 +126,16 @@ final class TerminalAppAdapter: TerminalAdapter {
         return System.cocoaRect(fromTopLeft: CGRect(x: n[0], y: n[1], width: n[2] - n[0], height: n[3] - n[1]))
     }
 
+    /// The window less its title bar, and less the tab bar when the window has more than one tab.
+    func contentArea(_ t: Target) -> NSRect? {
+        guard let tty = t.tty, let out = onTab(tty, "return ((bounds of w) as list) & (count of tabs of w)") else { return nil }
+        let n = out.components(separatedBy: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard n.count == 5 else { return nil }
+        let f = System.cocoaRect(fromTopLeft: CGRect(x: n[0], y: n[1], width: n[2] - n[0], height: n[3] - n[1]))
+        let top: CGFloat = 28 + (n[4] > 1 ? 25 : 0)
+        return NSRect(x: f.minX, y: f.minY, width: f.width, height: max(0, f.height - top))
+    }
+
     func isTabSelected(_ t: Target) -> Bool {
         guard let tty = t.tty else { return false }
         return onTab(tty, "return ((selected of t) and (index of w is 1)) as text") == "true"

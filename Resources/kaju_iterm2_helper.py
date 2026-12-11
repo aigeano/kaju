@@ -68,6 +68,18 @@ async def main(connection):
                         if await s.async_get_variable("tty") == want:
                             found.append({"session": s.session_id, "tty": want})
             return {"sessions": found}
+        if op == "area":
+            s = session_of(req)
+            win = await s.tab.window.async_get_frame()
+            window = [win.origin.x, win.origin.y, win.size.width, win.size.height]
+            f = s.frame
+            if len(s.tab.sessions) == 1:
+                # One session fills the tab: take the window's fresh frame, less what sits above
+                # the session (title bar, tabs), as the session frame shows it.
+                top = min(win.size.height, f.origin.y + f.size.height)
+                return {"area": [win.origin.x, win.origin.y, win.size.width, top], "window": window}
+            return {"area": [win.origin.x + f.origin.x, win.origin.y + f.origin.y, f.size.width, f.size.height],
+                    "window": window}
         if op == "frame":
             return {"frame": await window_frame(session_of(req))}
         if op == "selected":

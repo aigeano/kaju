@@ -11,8 +11,13 @@ final class PaneSession {
     var panel: ReviewPanel?
     /// True while the review panel is being opened (its frame is fetched off the main thread).
     var panelPending = false
-    /// Markdown viewers bound to this pane.
-    var viewers: [ViewerWindow] = []
+    /// The markdown viewer docked over this pane (one at most) and what keeps it on the terminal.
+    var docked: ViewerController?
+    var follower: DockFollower?
+    /// A content-area fetch is running; the last full check of the area.
+    var areaPending = false
+    var areaDirty = false
+    var areaCheckedAt = Date.distantPast
     /// The document the open comment input quotes from, if it came from a viewer.
     var inputDoc: DocContext?
 
@@ -20,7 +25,7 @@ final class PaneSession {
         self.target = target
         self.adapter = adapter
     }
-    var isEmpty: Bool { input == nil && panel == nil && !panelPending && viewers.isEmpty }
+    var isEmpty: Bool { input == nil && panel == nil && !panelPending && docked == nil }
 }
 
 /// Where a comment from the viewer points.
@@ -30,7 +35,7 @@ struct DocContext {
     var before: String
     var after: String
     var mtime: Double?
-    weak var viewer: ViewerWindow?
+    weak var viewer: ViewerController?
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -40,9 +45,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotkey: HotkeyManager!
     private var hotkeyOK = false
     private var openHotkeyOK = false
-    private var viewers: [ViewerWindow] = []
+    private var viewers: [ViewerController] = []
     /// The viewer last in front, so its pane's input and panel stay shown while you type a comment.
-    private weak var lastViewer: ViewerWindow?
+    private weak var lastViewer: ViewerController?
     private let openServer = OpenServer()
     private var statusItem: NSStatusItem!
     private var iterm: ITerm2Adapter?
@@ -289,7 +294,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // that lost focus to the terminal is reached below (session exists → focus(quote:)).
         if front.processIdentifier == ProcessInfo.processInfo.processIdentifier {
             // In a markdown viewer, comment on its selection.
-            if let v = NSApp.keyWindow as? ViewerWindow { v.requestSelection() }
+            viewers.first { $0.window.isKeyWindow }?.requestSelection()
+            return
+        }
+        // A docked viewer is key while the terminal stays the active app.
+        if let v = viewers.first(where: { $0.docked?.isKeyWindow == true }) {
+            v.requestSelection()
             return
         }
         let bundle = front.bundleIdentifier ?? ""
@@ -445,9 +455,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, let s else { return }
             try? self.store.save(ReviewFile(key: s.target.key, label: s.target.label, items: items))
             s.input?.setPending(items.count)
-            s.viewers.forEach { $0.refreshHighlights() }
+            s.docked?.refreshHighlights()
         }
-        p.onReveal = { [weak s] id in s?.viewers.forEach { $0.focus(id) } }
+        p.onReveal = { [weak s] id in s?.docked?.focus(id) }
         p.onSend = { [weak self, weak s] _ in if let self, let s { self.sendReview(s) } }
         p.onDiscard = { [weak self, weak s] in
             guard let self, let s else { return }
@@ -455,14 +465,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             s.panel?.close()
             s.panel = nil
             s.input?.setPending(0)
-            s.viewers.forEach { $0.refreshHighlights() }
+            s.docked?.refreshHighlights()
             self.cleanUp(s)
         }
         p.onEditingEnded = { [weak self, weak s] in if let self, let s { self.returnFocus(s) } }
         s.panel = p
         try? store.save(ReviewFile(key: s.target.key, label: s.target.label, items: items))
         s.input?.setPending(items.count)
-        s.viewers.forEach { $0.refreshHighlights() }
+        s.docked?.refreshHighlights()
     }
 
     private func sendReview(_ s: PaneSession) {
@@ -481,7 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 p.close()
                 s.panel = nil
                 s.input?.setPending(0)
-                s.viewers.forEach { $0.refreshHighlights() }
+                s.docked?.refreshHighlights()
                 self.cleanUp(s)
             }
         }
@@ -491,10 +501,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if s.isEmpty { sessions[s.target.key] = nil }
     }
 
-    private func returnFocus(_ s: PaneSession, viewer: ViewerWindow? = nil) {
-        if let v = viewer, v.isVisible {
-            NSApp.activate(ignoringOtherApps: true)
-            v.makeKeyAndOrderFront(nil)
+    private func returnFocus(_ s: PaneSession, viewer: ViewerController? = nil) {
+        if let v = viewer, v.window.isVisible {
+            if let w = v.window as? ViewerWindow { w.bringForward() } else { v.window.makeKey() }   // docked: no activation
             return
         }
         let (a, t) = (s.adapter, s.target)
@@ -541,51 +550,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Open (or bring back) a viewer for a file, bound to a pane or unbound.
+    /// Open (or bring back) a viewer for a file: docked over its pane when bound, else in its own window.
     func openViewer(_ path: String, line: Int?, heading: String?, bind: (TerminalAdapter, Target)?) {
-        if let v = viewers.first(where: { $0.file == path && $0.sessionKey == bind?.1.key }) {
-            v.reveal(line: line, heading: heading)
+        if let bind, let s = sessions[bind.1.key], let v = s.docked, v.file == path {
+            v.scroll(line: line, heading: heading)
+            v.docked?.applyVisibility()
             return
         }
-        guard let v = ViewerWindow(file: path, sessionKey: bind?.1.key, label: bind?.1.label, line: line, heading: heading) else {
+        if bind == nil, let v = viewers.first(where: { $0.file == path && $0.sessionKey == nil }) {
+            (v.window as? ViewerWindow)?.bringForward()
+            v.scroll(line: line, heading: heading)
+            return
+        }
+        guard let v = ViewerController(file: path, sessionKey: bind?.1.key, label: bind?.1.label, line: line, heading: heading) else {
             alert("kaju cannot show this file", "The viewer is missing from kaju's installation. Reinstall kaju.")
             return
         }
-        let s = bind.map { session(for: $0.0, $0.1) }
         v.onClosed = { [weak self] v in self?.viewerClosed(v) }
         v.onKey = { [weak self] v in
             self?.lastViewer = v
             self?.updateVisibility()
         }
         v.onNote = { [weak self] v, target, heading in self?.openNote(target, heading: heading, from: v) }
-        if let s {
-            v.highlights = { [weak s, weak v] in
-                guard let s, let v else { return [] }
-                return (s.panel?.items ?? []).filter { $0.file == v.file }
-            }
-            v.onSelection = { [weak self, weak s] v, sel in
-                guard let self, let s else { return }
-                let doc = DocContext(file: v.file, lines: sel.lines, before: sel.before, after: sel.after, mtime: v.mtime, viewer: v)
-                self.openInput(adapter: s.adapter, target: s.target, quote: sel.text, anchor: sel.anchor, doc: doc)
-            }
-            v.onHighlightClick = { [weak s] id in s?.panel?.reveal(id) }
-            v.onRendered = { [weak s] v, results in
-                guard let s, let p = s.panel else { return }
-                var found: [UUID: (LineRange, Double?)] = [:]
-                var gone = p.changed
-                for r in results {
-                    if r.found, let l = r.lines { found[r.id] = (l, v.mtime); gone.remove(r.id) } else { gone.insert(r.id) }
-                }
-                p.changed = gone
-                p.updateLines(found)
-            }
-            s.viewers.append(v)
-        }
-        let previous = viewers.last
         viewers.append(v)
-        updateDockPolicy()
-        v.show(cascadeFrom: previous)
-        Log.info("viewer opened\(s.map { " for \($0.target.key)" } ?? " unbound")")
+        guard let bind, let panel = v.docked else {
+            let previous = viewers.last { $0 !== v && $0.docked == nil }?.window
+            updateDockPolicy()
+            (v.window as? ViewerWindow)?.show(cascadeFrom: previous)
+            Log.info("viewer opened unbound")
+            return
+        }
+        let s = session(for: bind.0, bind.1)
+        if let old = s.docked {   // one docked viewer per pane: the new document replaces it
+            s.docked = nil        // detached first, so closing it cannot end the session
+            s.follower?.stop()
+            s.follower = nil
+            old.window.close()
+        }
+        v.highlights = { [weak s, weak v] in
+            guard let s, let v else { return [] }
+            return (s.panel?.items ?? []).filter { $0.file == v.file }
+        }
+        v.onSelection = { [weak self, weak s] v, sel in
+            guard let self, let s else { return }
+            let doc = DocContext(file: v.file, lines: sel.lines, before: sel.before, after: sel.after, mtime: v.mtime, viewer: v)
+            self.openInput(adapter: s.adapter, target: s.target, quote: sel.text, anchor: sel.anchor, doc: doc)
+        }
+        v.onHighlightClick = { [weak s] id in s?.panel?.reveal(id) }
+        v.onRendered = { [weak s] v, results in
+            guard let s, let p = s.panel else { return }
+            var found: [UUID: (LineRange, Double?)] = [:]
+            var gone = p.changed
+            for r in results {
+                if r.found, let l = r.lines { found[r.id] = (l, v.mtime); gone.remove(r.id) } else { gone.insert(r.id) }
+            }
+            p.changed = gone
+            p.updateLines(found)
+        }
+        let (adapter, target) = (s.adapter, s.target)   // kept: closing may end the session first
+        panel.onEscape = { [weak self] in self?.work.async { adapter.activate(target) } }
+        s.docked = v
+        let follower = DockFollower(panel: panel, pid: s.target.pid, windowID: s.target.windowID) { [weak self, weak s] in
+            if let self, let s { self.refreshDockArea(s) }
+        }
+        s.follower = follower
+        follower.start()
+        refreshDockArea(s)   // shows the viewer once the pane's area is known
+        Log.info("viewer docked for \(s.target.key)")
+    }
+
+    /// Fetch the pane's content area (off the main thread) and place its docked viewer.
+    /// At most one fetch at a time per pane, so a continuous resize does not pile them up.
+    private func refreshDockArea(_ s: PaneSession) {
+        guard !s.areaPending else { s.areaDirty = true; return }
+        s.areaPending = true
+        s.areaDirty = false
+        let (a, t) = (s.adapter, s.target)
+        work.async {
+            let area = a.contentArea(t)
+            DispatchQueue.main.async {
+                s.areaPending = false
+                if s.areaDirty { self.refreshDockArea(s) }   // the window changed again meanwhile
+                guard let panel = s.docked?.docked else { return }
+                if let area { panel.area = area }
+                panel.applyVisibility()
+            }
+        }
     }
 
     /// `kaju open`: bind to the caller's pane if it maps to exactly one, else open unbound.
@@ -635,7 +685,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// A [[link]] clicked in a viewer: open that note, bound to the same pane.
-    private func openNote(_ target: String, heading: String, from v: ViewerWindow) {
+    private func openNote(_ target: String, heading: String, from v: ViewerController) {
         let file = v.file
         let s = v.sessionKey.flatMap { sessions[$0] }
         work.async { [self] in
@@ -647,18 +697,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func viewerClosed(_ v: ViewerWindow) {
+    private func viewerClosed(_ v: ViewerController) {
         viewers.removeAll { $0 === v }
-        if let key = v.sessionKey, let s = sessions[key] {
-            s.viewers.removeAll { $0 === v }
+        if let key = v.sessionKey, let s = sessions[key], s.docked === v {
+            s.follower?.stop()
+            s.follower = nil
+            s.docked = nil
             cleanUp(s)
         }
         updateDockPolicy()
     }
 
-    /// A Dock icon and menu bar while a viewer is open, so a viewer behind the terminal can be found with ⌘-Tab.
+    /// A Dock icon and menu bar while an unbound viewer is open, so it can be found with ⌘-Tab.
+    /// Docked viewers sit on their terminal and need neither.
     private func updateDockPolicy() {
-        let want: NSApplication.ActivationPolicy = viewers.isEmpty ? .accessory : .regular
+        let want: NSApplication.ActivationPolicy = viewers.contains { $0.docked == nil } ? .regular : .accessory
         if NSApp.activationPolicy() != want { NSApp.setActivationPolicy(want) }
     }
 
@@ -719,31 +772,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let group = DispatchGroup()
         // While a viewer is in front, show only its own pane's input and panel.
         let key = NSApp.keyWindow
-        let viewer = (key as? ViewerWindow) ?? (key is InputPanel || key is TrayPanel ? lastViewer : nil)
+        let viewer = viewers.first { $0.window === key } ?? (key is InputPanel || key is TrayPanel ? lastViewer : nil)
         let viewerKey: String?? = front == me ? viewer.map { $0.sessionKey } : nil
         for s in sessions.values {
             var appShown = front == s.target.pid || front == me
             if let vk = viewerKey {
                 appShown = vk == s.target.key
-                if appShown { s.input?.tabShown = true; s.panel?.tabShown = true }
+                if appShown { s.input?.tabShown = true; s.panel?.tabShown = true; s.docked?.docked?.tabShown = true }
             }
+            let dock = s.docked?.docked
             s.input?.appShown = appShown
             s.panel?.appShown = appShown
+            dock?.appShown = appShown
             if !appShown || front == me {
                 s.input?.applyVisibility()
                 s.panel?.applyVisibility()
+                dock?.applyVisibility()
                 continue
             }
             // Skip the tab check while the previous one is still running, so slow
             // answers (a busy helper, AppleScript) never pile up ahead of hotkeys.
             if visibilityBusy { continue }
             let (a, t) = (s.adapter, s.target)
+            let checkArea = dock != nil && Date().timeIntervalSince(s.areaCheckedAt) >= 5
+            if checkArea { s.areaCheckedAt = Date() }
             group.enter()
             work.async {
                 let selected = a.isTabSelected(t)
+                // The pane's area can change without the window moving (splits, tabs): check it
+                // every few seconds (moves and resizes are caught at once by the follower).
+                let area = selected && checkArea ? a.contentArea(t) : nil
                 DispatchQueue.main.async {
                     s.input?.tabShown = selected
                     s.panel?.tabShown = selected
+                    if let dock {
+                        dock.tabShown = selected
+                        if let area { dock.area = area }
+                        dock.applyVisibility()
+                    }
                     s.input?.applyVisibility()
                     s.panel?.applyVisibility()
                     group.leave()

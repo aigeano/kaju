@@ -20,14 +20,17 @@ struct HighlightResult {
     var lines: LineRange?
 }
 
-/// Read-only window showing one markdown file, rendered with the bundled
-/// markdown-it in a web view that cannot load anything from the network.
-/// It is bound to one pane (`sessionKey`), or unbound when kaju could not
-/// tell which Claude Code session the file belongs to.
-final class ViewerWindow: NSWindow, NSWindowDelegate, WKNavigationDelegate {
+/// One markdown file, rendered with the bundled markdown-it in a web view that
+/// cannot load anything from the network. It is bound to one pane (`sessionKey`)
+/// and shown docked over that pane, or unbound and shown in its own window.
+/// The host window is fixed when the viewer opens.
+final class ViewerController: NSObject, WKNavigationDelegate {
     let file: String
     let sessionKey: String?
-    private let web: WKWebView
+    let web: WKWebView
+    /// The window showing the viewer: a `DockedViewerPanel` when bound, else a `ViewerWindow`.
+    private(set) var window: NSWindow!
+    var docked: DockedViewerPanel? { window as? DockedViewerPanel }
     private let pageURL: URL
     private var ready = false
     private var scroll: (line: Int?, heading: String?)
@@ -39,12 +42,12 @@ final class ViewerWindow: NSWindow, NSWindowDelegate, WKNavigationDelegate {
     /// The file's modification time at the last render.
     private(set) var mtime: Double?
 
-    var onSelection: ((ViewerWindow, DocSelection) -> Void)?
-    var onNote: ((ViewerWindow, String, String) -> Void)?
+    var onSelection: ((ViewerController, DocSelection) -> Void)?
+    var onNote: ((ViewerController, String, String) -> Void)?
     var onHighlightClick: ((UUID) -> Void)?
-    var onRendered: ((ViewerWindow, [HighlightResult]) -> Void)?
-    var onClosed: ((ViewerWindow) -> Void)?
-    var onKey: ((ViewerWindow) -> Void)?
+    var onRendered: ((ViewerController, [HighlightResult]) -> Void)?
+    var onClosed: ((ViewerController) -> Void)?
+    var onKey: ((ViewerController) -> Void)?
     /// The comments to highlight: those of the bound pane's review on this file.
     var highlights: () -> [Annotation] = { [] }
 
@@ -66,15 +69,8 @@ final class ViewerWindow: NSWindow, NSWindowDelegate, WKNavigationDelegate {
         cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
         web = ViewerWebView(frame: .zero, configuration: cfg)
         web.allowsLinkPreview = false   // a preview would fetch the page
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 860, height: 900),
-                   styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-        isReleasedWhenClosed = false
-        delegate = self
-        let name = (file as NSString).lastPathComponent
-        title = label.map { "\(name) · \($0)" } ?? "\(name) · not linked to a Claude Code session"
-        representedURL = URL(fileURLWithPath: file)
-        contentView = web
-        backgroundColor = NSColor(srgbRed: 0.110, green: 0.098, blue: 0.090, alpha: 1)
+        super.init()
+        window = sessionKey == nil ? ViewerWindow(self) : DockedViewerPanel(self, label: label)
         web.navigationDelegate = self
         web.setValue(false, forKey: "drawsBackground")
         cfg.userContentController.add(MessageRelay(self), name: "kaju")
@@ -106,17 +102,8 @@ final class ViewerWindow: NSWindow, NSWindowDelegate, WKNavigationDelegate {
         }
     }
 
-    func show(cascadeFrom other: NSWindow?) {
-        if let other { setFrameTopLeftPoint(other.cascadeTopLeft(from: NSPoint(x: other.frame.minX, y: other.frame.maxY))) }
-        else { center() }
-        NSApp.activate(ignoringOtherApps: true)
-        makeKeyAndOrderFront(nil)
-    }
-
-    /// Bring to the front and scroll, for a second open of the same file.
-    func reveal(line: Int?, heading: String?) {
-        NSApp.activate(ignoringOtherApps: true)
-        makeKeyAndOrderFront(nil)
+    /// Scroll, for a second open of the same file.
+    func scroll(line: Int?, heading: String?) {
         guard line != nil || heading != nil else { return }
         scroll = (line, heading)
         render(keepScroll: false)
@@ -142,7 +129,7 @@ final class ViewerWindow: NSWindow, NSWindowDelegate, WKNavigationDelegate {
 
     // MARK: rendering
 
-    @objc func reloadDocument(_ sender: Any?) { render(keepScroll: true) }
+    func reload() { render(keepScroll: true) }
 
     /// Re-apply highlights after the review changed.
     func refreshHighlights() {
@@ -250,7 +237,7 @@ final class ViewerWindow: NSWindow, NSWindowDelegate, WKNavigationDelegate {
         }
         let num = { (k: String) in CGFloat((d[k] as? NSNumber)?.doubleValue ?? 0) }
         let inView = NSRect(x: num("x"), y: num("y"), width: num("w"), height: num("h"))   // web view is flipped
-        let onScreen = convertToScreen(web.convert(inView, to: nil))
+        let onScreen = window.convertToScreen(web.convert(inView, to: nil))
         var anchor = NSPoint(x: onScreen.minX, y: onScreen.minY)
         // An empty or off-screen rectangle (selection scrolled away): open at the mouse pointer.
         if inView.isEmpty || !NSScreen.screens.contains(where: { $0.frame.contains(anchor) }) { anchor = NSEvent.mouseLocation }
@@ -286,14 +273,51 @@ final class ViewerWindow: NSWindow, NSWindowDelegate, WKNavigationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { onKey?(self) }
+    /// Called by the host window.
+    func becameKey() { onKey?(self) }
 
-    func windowWillClose(_ notification: Notification) {
+    /// Called by the host window as it closes.
+    func closed() {
         watcher?.cancel()
         watcher = nil
+        pendingReload?.cancel()
         web.configuration.userContentController.removeScriptMessageHandler(forName: "kaju")
         onClosed?(self)
     }
+}
+
+/// The window of an unbound viewer: a normal titled window.
+final class ViewerWindow: NSWindow, NSWindowDelegate {
+    private weak var viewer: ViewerController?
+
+    init(_ viewer: ViewerController) {
+        self.viewer = viewer
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 860, height: 900),
+                   styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        delegate = self
+        let name = (viewer.file as NSString).lastPathComponent
+        title = "\(name) · not linked to a Claude Code session"
+        representedURL = URL(fileURLWithPath: viewer.file)
+        contentView = viewer.web
+        backgroundColor = Theme.viewerBackground
+    }
+
+    func show(cascadeFrom other: NSWindow?) {
+        if let other { setFrameTopLeftPoint(other.cascadeTopLeft(from: NSPoint(x: other.frame.minX, y: other.frame.maxY))) }
+        else { center() }
+        NSApp.activate(ignoringOtherApps: true)
+        makeKeyAndOrderFront(nil)
+    }
+
+    func bringForward() {
+        NSApp.activate(ignoringOtherApps: true)
+        makeKeyAndOrderFront(nil)
+    }
+
+    @objc func reloadDocument(_ sender: Any?) { viewer?.reload() }
+    func windowDidBecomeKey(_ notification: Notification) { viewer?.becameKey() }
+    func windowWillClose(_ notification: Notification) { viewer?.closed() }
 }
 
 /// The viewer's web view: its right-click menu offers only Copy and Look Up, so no
@@ -308,9 +332,9 @@ private final class ViewerWebView: WKWebView {
 
 /// Keeps the web view's reference to the window weak.
 private final class MessageRelay: NSObject, WKScriptMessageHandler {
-    weak var window: ViewerWindow?
-    init(_ w: ViewerWindow) { window = w }
-    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) { window?.receive(m.body) }
+    weak var viewer: ViewerController?
+    init(_ v: ViewerController) { viewer = v }
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) { viewer?.receive(m.body) }
 }
 
 /// Resolves `[[links]]` against the vault's note index, built off the main thread.
