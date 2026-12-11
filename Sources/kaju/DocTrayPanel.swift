@@ -83,6 +83,11 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
         root.subviews.forEach { $0.removeFromSuperview() }
         let collapsed = Self.collapsed
         let width = collapsed ? Self.chipWidth : Self.width
+        let listHeight = collapsed ? 0 : min(CGFloat(rows.count) * Self.rowHeight, Self.maxListHeight)
+        // Size the window before adding views, so their resizing rules do not shrink them again.
+        let top = frame.maxY, right = frame.maxX
+        setFrame(NSRect(x: right - width, y: top - Self.headerHeight - listHeight,
+                        width: width, height: Self.headerHeight + listHeight), display: false)
         let header = TrayHeader(frame: NSRect(x: 0, y: 0, width: width, height: Self.headerHeight))
         header.title = collapsed ? "\(rows.count) doc\(rows.count == 1 ? "" : "s")" : "Documents · \(rows.count)"
         header.toggleTitle = collapsed ? "+" : "−"
@@ -96,7 +101,6 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
         root.addSubview(header)
         var height = Self.headerHeight
         if !collapsed {
-            let listHeight = min(CGFloat(rows.count) * Self.rowHeight, Self.maxListHeight)
             let scroll = NSScrollView(frame: NSRect(x: 0, y: height, width: width, height: listHeight))
             scroll.drawsBackground = false
             scroll.hasVerticalScroller = CGFloat(rows.count) * Self.rowHeight > Self.maxListHeight
@@ -119,8 +123,7 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
             edge.onDrag = { [weak self] x in self?.resize(toLeftEdge: x) }
             root.addSubview(edge)
         }
-        let top = frame.maxY, right = frame.maxX
-        setFrame(NSRect(x: right - width, y: top - height, width: width, height: height), display: true)
+        root.needsDisplay = true
         place()
         applyVisibility()
     }
