@@ -83,14 +83,16 @@ Or as a slash command in `.claude/commands/review-doc.md`:
 Run `kaju open $ARGUMENTS` so I can review the file in kaju.
 ```
 
-`kaju open` talks to kaju over a local socket. If Claude Code's sandbox is on, allow that socket, and allow the command so Claude Code does not ask each time. In `~/.claude/settings.json` (use your own home folder in the path):
+`kaju open` talks to kaju over a local socket. If Claude Code's sandbox is on, allow that socket, and allow the command so Claude Code does not ask each time. In `~/.claude/settings.json`:
 
 ```json
 {
   "permissions": { "allow": ["Bash(kaju open:*)"] },
-  "sandbox": { "network": { "allowUnixSockets": ["/Users/you/Library/Application Support/kaju/kaju.sock"] } }
+  "sandbox": { "network": { "allowUnixSockets": ["~/Library/Application Support/kaju/kaju.sock"] } }
 }
 ```
+
+Write the path exactly like this: Claude Code expands the `~`, and the space needs no escaping inside the JSON string.
 
 ## Terminal support
 
