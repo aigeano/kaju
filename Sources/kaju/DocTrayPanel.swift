@@ -118,8 +118,10 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
         let off = Self.offset
         var x = area.maxX + off.x - size.width
         var y = area.maxY + off.y - size.height
-        x = min(max(x, area.minX), area.maxX - size.width)
-        y = min(max(y, area.minY), area.maxY - size.height)
+        // Anywhere on the pane's screen, so it can be moved off the pane (over another split, say).
+        let screen = NSScreen.screens.first { $0.frame.intersects(area) }?.visibleFrame ?? area
+        x = min(max(x, screen.minX), screen.maxX - size.width)
+        y = min(max(y, screen.minY), screen.maxY - size.height)
         let f = NSRect(x: x, y: y, width: size.width, height: size.height)
         if f != frame { setFrame(f, display: true) }
     }
@@ -135,8 +137,7 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
     }
 
     func applyVisibility() {
-        let fits = area.map { $0.width >= frame.width && $0.height >= frame.height } ?? false
-        if !rows.isEmpty && !hasViewer && tabShown && appShown && onScreen && fits { orderFrontRegardless() } else { orderOut(nil) }
+        if !rows.isEmpty && !hasViewer && tabShown && appShown && onScreen && area != nil { orderFrontRegardless() } else { orderOut(nil) }
     }
 }
 

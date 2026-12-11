@@ -28,6 +28,12 @@ import Testing
 @Suite struct DocMentionsTests {
     private func paths(_ s: String) -> [String] { DocMentions.find(in: s).map(\.path) }
 
+    @Test func nulCellsSeparateWords() {
+        // As iTerm2 reports a Claude Code list line: skipped cells come back as NUL.
+        let line = "\u{0}\u{0}-\u{0}docs/a-plan.md:\u{0}the\u{0}latest\n\u{0}\u{0}-\u{0}diker/docs/b.md"
+        #expect(paths(line) == ["docs/a-plan.md", "diker/docs/b.md"])
+    }
+
     @Test func findsPathsInClaudeOutput() {
         let text = """
         ⏺ Wrote docs/plan.md and updated `README.md`.

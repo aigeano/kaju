@@ -57,7 +57,8 @@ async def main(connection):
             win = await s.tab.window.async_get_frame()
             f = s.frame
             return {"lines": lines,
-                    "area": [win.origin.x + f.origin.x, win.origin.y + f.origin.y, f.size.width, f.size.height],
+                    "area": [win.origin.x + f.origin.x, win.origin.y + win.size.height - f.origin.y - f.size.height,
+                             f.size.width, f.size.height],
                     "cols": s.grid_size.width, "rows": s.grid_size.height}
         if op == "session_for_tty":
             want = req.get("tty", "")
@@ -78,8 +79,9 @@ async def main(connection):
                 # the session (title bar, tabs), as the session frame shows it.
                 top = min(win.size.height, f.origin.y + f.size.height)
                 return {"area": [win.origin.x, win.origin.y, win.size.width, top], "window": window}
-            return {"area": [win.origin.x + f.origin.x, win.origin.y + f.origin.y, f.size.width, f.size.height],
-                    "window": window}
+            # Session frames are measured from the window's top; the window frame from the screen's bottom.
+            return {"area": [win.origin.x + f.origin.x, win.origin.y + win.size.height - f.origin.y - f.size.height,
+                             f.size.width, f.size.height], "window": window}
         if op == "frame":
             return {"frame": await window_frame(session_of(req))}
         if op == "selected":

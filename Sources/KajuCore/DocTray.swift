@@ -25,7 +25,8 @@ public enum DocMentions {
     public static func find(in text: String) -> [DocPath.Cleaned] {
         var out: [DocPath.Cleaned] = []
         var seen = Set<String>()
-        let tokens = text.split { $0.isWhitespace || frame.contains($0) }
+        // iTerm2 reports cells Claude Code skipped over as NUL characters, which separate words like spaces.
+        let tokens = text.split { $0.isWhitespace || $0 == "\u{0}" || frame.contains($0) }
         for raw in tokens {
             guard out.count < maxPerRead else { break }
             var token = Substring(raw)
