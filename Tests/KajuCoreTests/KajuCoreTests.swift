@@ -284,6 +284,14 @@ import Testing
         #expect(Cmux.locate(appURL: nil, fileExists: { _ in true }) == nil)
     }
 
+    @Test func focusSelectsTheTabInItsPane() {
+        var calls: [[String]] = []
+        let c = Cmux(path: "/fake/cmux", shell: Shell { _, args, _ in calls.append(args); return (0, "") })
+        c.focus(Cmux.Surface(ref: "surface:4", tty: "ttys001", title: "", workspaceRef: "workspace:2",
+                             workspaceTitle: "", paneRef: "pane:3", windowRef: "window:1", shown: false))
+        #expect(calls.last == ["focus-panel", "--panel", "surface:4", "--workspace", "workspace:2"])
+    }
+
     @Test func refusedPasteIsFalse() {
         let c = Cmux(path: "/fake/cmux", shell: Shell { _, _, _ in (1, "") })
         #expect(!c.paste("x", surface: "surface:3"))

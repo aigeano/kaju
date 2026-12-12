@@ -78,11 +78,12 @@ public struct Cmux {
         shell.run(path, ["read-screen", "--surface", ref])
     }
 
-    /// Bring a surface's window, workspace and pane to the front inside cmux.
+    /// Bring a surface's window, workspace, pane and tab to the front inside cmux.
     public func focus(_ s: Surface) {
         _ = shell.run(path, ["focus-window", "--window", s.windowRef])
         _ = shell.run(path, ["select-workspace", "--workspace", s.workspaceRef])
         _ = shell.run(path, ["focus-pane", "--pane", s.paneRef, "--workspace", s.workspaceRef])
+        _ = shell.run(path, ["focus-panel", "--panel", s.ref, "--workspace", s.workspaceRef])
     }
 
     /// Paste through cmux's ⌘V path (bracketed when the program asked for it). cmux refuses
