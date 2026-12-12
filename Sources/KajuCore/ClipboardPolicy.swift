@@ -36,12 +36,19 @@ public enum ClipboardPolicy {
     }
 
     /// Tiers that can read the pane's visible text (iTerm2, tmux, Terminal.app):
-    /// accept the clipboard only if its start is visible in the pane.
+    /// accept the clipboard only if its start is visible in the pane. Whitespace is
+    /// ignored: where a line wraps, the screen and the copied text differ in spaces
+    /// and line breaks (a word split across lines, wrapped lines joined without a space).
+    /// NUL counts as whitespace: iTerm2 reports cells the program skipped over as NUL.
     public static func acceptVisible(clipboard: String, visibleText: String, concealed: Bool) -> Bool {
         if concealed { return false }
-        let head = String(Message.squash(clipboard).prefix(40))
+        let head = String(compact(clipboard).prefix(40))
         guard !head.isEmpty else { return false }
-        return Message.squash(visibleText).contains(head)
+        return compact(visibleText).contains(head)
+    }
+
+    private static func compact(_ s: String) -> String {
+        s.filter { !$0.isWhitespace && $0 != "\u{0}" }
     }
 
     /// Generic tier: accept the latest change only if it was made recently,

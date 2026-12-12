@@ -171,8 +171,9 @@ final class CommentInput: NSObject, NSTextFieldDelegate {
     private func layout() {
         let pad: CGFloat = 12, rowY: CGFloat = 34, chipW: CGFloat = 104, tagW: CGFloat = 84, fieldX: CGFloat = 36
         let fieldW = width - fieldX - 44 - chipW - tagW - 16
-        let need = field.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: fieldW, height: 1000)).height
-        let fieldH = min(max(18, need), 8 * 17)
+        let need = textHeight(width: fieldW)
+        let lineH = NSLayoutManager().defaultLineHeight(for: field.font!)
+        let fieldH = min(max(18, need), ceil(8 * lineH))
         var height = rowY + max(fieldH, 18) + 12
         guide.isHidden = !showGuide
         if showGuide {
@@ -193,6 +194,17 @@ final class CommentInput: NSObject, NSTextFieldDelegate {
         f.size.height = height
         panel.setFrame(f, display: true)
         box.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        if let tv = field.currentEditor() as? NSTextView { tv.scrollRangeToVisible(tv.selectedRange()) }
+    }
+
+    /// Height of the typed text. While typing, the text lives in the field
+    /// editor and the cell still holds the old value, so measure the editor.
+    private func textHeight(width: CGFloat) -> CGFloat {
+        if let tv = field.currentEditor() as? NSTextView, let lm = tv.layoutManager, let tc = tv.textContainer {
+            lm.ensureLayout(for: tc)
+            return ceil(lm.usedRect(for: tc).height)
+        }
+        return field.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 1000)).height
     }
 
     private func refresh() {
