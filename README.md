@@ -58,7 +58,8 @@ Your shell does not matter. Your terminal does, because terminals differ in what
 |---|---|---|---|---|---|
 | iTerm2 | Yes | Yes | Yes | Yes | Automation |
 | Terminal.app | Yes | No (at the mouse pointer) | Yes | No | Automation, Accessibility |
-| tmux, inside iTerm2 or Terminal.app (untested) | Yes | No (at the mouse pointer) | Yes | No | Same as the terminal it runs in |
+| cmux | Yes | No (at the mouse pointer) | Yes | No | None |
+| tmux, inside iTerm2, Terminal.app or cmux (untested) | Yes | No (at the mouse pointer) | Yes | No | Same as the terminal it runs in |
 | Any other terminal (Ghostty, Warp, Alacritty, kitty, WezTerm, ...) | No: pasted as one line, you press Return | No (at the mouse pointer) | No (hides when the app is not in front) | No | Accessibility |
 
 kitty and WezTerm can get full support with an adapter. Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -67,7 +68,7 @@ kitty and WezTerm can get full support with an adapter. Contributions are welcom
 
 kaju types into a terminal only when it is sure Claude Code is the program in front. A message pasted into a shell instead could run as commands, because the quoted lines start with `>`.
 
-- **iTerm2, Terminal.app and tmux:** before sending, kaju checks the foreground process of the pane's terminal. If it is not Claude Code, nothing is typed: your comment goes to the clipboard, or your review stays open.
+- **iTerm2, Terminal.app, cmux and tmux:** before sending, kaju checks the foreground process of the pane's terminal. If it is not Claude Code, nothing is typed: your comment goes to the clipboard, or your review stays open.
 - **Other terminals:** kaju cannot see which program runs there, so it never presses Return and always pastes the message as a single line with all control characters removed, which no shell will run. It pastes only if the window you commented on is still in front.
 
 ## Install
