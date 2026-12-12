@@ -29,7 +29,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var iterm: ITerm2Adapter?
     private var terminalApp: TerminalAppAdapter!
     private var generic: GenericAdapter!
-    private var cmux: CmuxAdapter?
+    /// Resolved from the running cmux.app each time, so it follows where cmux lives and when it started.
+    private var cmux: CmuxAdapter? {
+        let app = NSRunningApplication.runningApplications(withBundleIdentifier: Cmux.bundleID).first
+        return Cmux.locate(appURL: app?.bundleURL).map { CmuxAdapter(cmux: Cmux(path: $0)) }
+    }
     private var tmux: Tmux?
     private var sessions: [String: PaneSession] = [:]
     private var visibilityTimer: Timer?
@@ -39,7 +43,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         resetPermissionsIfNewBuild()
         terminalApp = TerminalAppAdapter(clipboard: clipboard)
         generic = GenericAdapter(clipboard: clipboard)
-        cmux = Cmux.locate().map { CmuxAdapter(cmux: Cmux(path: $0)) }
         if let path = Tmux.locate(configured: config.tmuxPath) {
             tmux = Tmux(path: path, socket: config.tmuxSocket)
         }

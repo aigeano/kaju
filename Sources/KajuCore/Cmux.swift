@@ -14,13 +14,10 @@ public struct Cmux {
 
     public static let bundleID = "com.cmuxterm.app"
 
-    /// Find the CLI inside the app bundle (it is not always on PATH).
-    public static func locate(fileExists: (String) -> Bool = FileManager.default.isExecutableFile(atPath:)) -> String? {
-        let home = NSHomeDirectory()
-        let candidates = ["/Applications/cmux.app/Contents/Resources/bin/cmux",
-                          "\(home)/Applications/cmux.app/Contents/Resources/bin/cmux",
-                          "/opt/homebrew/bin/cmux", "/usr/local/bin/cmux"]
-        return candidates.first(where: fileExists)
+    /// The CLI inside the running cmux.app (from its bundle URL), never a `cmux` found on PATH.
+    public static func locate(appURL: URL?, fileExists: (String) -> Bool = FileManager.default.isExecutableFile(atPath:)) -> String? {
+        guard let path = appURL?.appendingPathComponent("Contents/Resources/bin/cmux").path, fileExists(path) else { return nil }
+        return path
     }
 
     /// A terminal surface (a tab in a pane) as kaju sees it.

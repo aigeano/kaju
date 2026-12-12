@@ -263,6 +263,14 @@ import Testing
         #expect(calls == [["paste", "--surface", "surface:3", "-"], ["send-key", "--surface", "surface:3", "enter"]])
     }
 
+    @Test func locatesCLIInsideRunningApp() {
+        let app = URL(fileURLWithPath: "/Somewhere/cmux.app")
+        #expect(Cmux.locate(appURL: app, fileExists: { $0 == "/Somewhere/cmux.app/Contents/Resources/bin/cmux" })
+                == "/Somewhere/cmux.app/Contents/Resources/bin/cmux")
+        #expect(Cmux.locate(appURL: app, fileExists: { _ in false }) == nil)
+        #expect(Cmux.locate(appURL: nil, fileExists: { _ in true }) == nil)
+    }
+
     @Test func refusedPasteIsFalse() {
         let c = Cmux(path: "/fake/cmux", shell: Shell { _, _, _ in (1, "") })
         #expect(!c.paste("x", surface: "surface:3"))

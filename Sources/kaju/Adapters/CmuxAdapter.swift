@@ -53,6 +53,10 @@ final class CmuxAdapter: TerminalAdapter {
         // Without bracketed paste cmux sends each newline as Enter, so multi-line text
         // goes only to a confirmed Claude Code; anything else gets one safe line.
         let body = mode == .submit ? text : Message.singleLine(text)
+        // Multi-line text must not reach a shell if Claude Code exited since the coordinator's check.
+        if mode == .submit, isClaudeRunning(t) != true {
+            return .refused("Claude Code is not running in “\(t.label)”, so nothing was typed.")
+        }
         guard cmux.paste(body, surface: ref) else {
             return .failed("cmux did not paste into “\(t.label)”. Its prompt may hold a draft, or a dialog is open.")
         }
