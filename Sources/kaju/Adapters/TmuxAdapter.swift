@@ -57,14 +57,14 @@ final class TmuxAdapter: TerminalAdapter {
     /// The tmux pane's part of the host's content area, so overlays dock on that pane alone.
     func contentArea(_ t: Target) -> NSRect? {
         guard let area = host.contentArea(hostTarget) else { return nil }
-        guard let id = t.ref["tmuxPane"], let l = tmux.layout(paneID: id) else { return area }
+        guard let id = t.ref["tmuxPane"], let l = tmux.layout(paneID: id, client: t.ref["tmuxClient"]) else { return area }
         return Tmux.area(of: l, in: area)
     }
 
     /// Host tab selected AND the pane's tmux window is the active one.
     func isTabSelected(_ t: Target) -> Bool {
         guard host.isTabSelected(hostTarget), let id = t.ref["tmuxPane"], let pane = tmux.pane(id: id) else { return false }
-        return pane.windowActive
+        return pane.visible
     }
 
     func isClaudeRunning(_ t: Target) -> Bool? {

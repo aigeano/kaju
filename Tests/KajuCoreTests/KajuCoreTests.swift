@@ -168,14 +168,20 @@ import Testing
         let p = Tmux.parsePane("%3\t/dev/ttys009\twork:1.0\t1\t✳ Claude Code")
         #expect(p == Tmux.Pane(id: "%3", tty: "/dev/ttys009", address: "work:1.0", windowActive: true, title: "✳ Claude Code"))
         #expect(Tmux.parsePane("garbage") == nil)
-        let a = Tmux.parsePane("%3\t/dev/ttys009\twork:0.0\t1\t/tmp/tmux-501/default\tt")
-        let b = Tmux.parsePane("%3\t/dev/ttys010\twork:0.0\t1\t/tmp/tmux-501/other\tt")
+        let a = Tmux.parsePane("%3\t/dev/ttys009\twork:0.0\t1\t/tmp/tmux-501/default\t0\t1\tt")
+        let b = Tmux.parsePane("%3\t/dev/ttys010\twork:0.0\t1\t/tmp/tmux-501/other\t1\t0\tt")
         #expect(a?.server == "/tmp/tmux-501/default" && a?.title == "t" && a?.key != b?.key)
+        #expect(a?.visible == true && b?.visible == false)   // b: another pane of its window is zoomed
         // The right pane of two side by side, 100 x 50 cells over 1000 x 500 points.
         let right = Tmux.parseLayout("50 0 50 50 100 50")!
         #expect(Tmux.area(of: right, in: CGRect(x: 0, y: 0, width: 1000, height: 500)) == CGRect(x: 500, y: 0, width: 500, height: 500))
         let bottom = Tmux.parseLayout("0 26 100 24 100 50")!
         #expect(Tmux.area(of: bottom, in: CGRect(x: 0, y: 0, width: 1000, height: 500)) == CGRect(x: 0, y: 0, width: 1000, height: 240))
+        // A bottom status line: 51 client rows over 510 points, the pane's 24 rows sit above it.
+        let withStatus = Tmux.parseLayout("0 26 100 24 100 50 51 bottom")!
+        #expect(Tmux.area(of: withStatus, in: CGRect(x: 0, y: 0, width: 1000, height: 510)) == CGRect(x: 0, y: 10, width: 1000, height: 240))
+        let statusTop = Tmux.parseLayout("0 0 100 50 100 50 51 top")!
+        #expect(Tmux.area(of: statusTop, in: CGRect(x: 0, y: 0, width: 1000, height: 510)) == CGRect(x: 0, y: 0, width: 1000, height: 500))
         let whole = Tmux.parseLayout("0 0 100 50 100 50")!
         #expect(Tmux.area(of: whole, in: CGRect(x: 1, y: 2, width: 3, height: 4)) == CGRect(x: 1, y: 2, width: 3, height: 4))
     }

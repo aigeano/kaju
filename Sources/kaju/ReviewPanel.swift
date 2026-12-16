@@ -12,6 +12,8 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
     private var editor: NSTextField?
     /// The editor's unsaved text and selection, carried over when the panel is rebuilt.
     private var draft: (index: Int, text: String, selection: NSRange)?
+    /// The card the current editor belongs to (editingIndex may already name the next card).
+    private var editorIndex: Int?
     private var editorHeight: NSLayoutConstraint?
     private var discardArmed = false
     private let host: NSRect
@@ -119,13 +121,14 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
 
     private func renderPanel() {
         // Rebuilding replaces the editor; keep what is typed in it (line updates can arrive meanwhile).
-        if let e = editor, let i = editingIndex {
+        if let e = editor, let i = editorIndex {
             let end = NSRange(location: (e.stringValue as NSString).length, length: 0)
             draft = (i, e.stringValue, e.currentEditor()?.selectedRange ?? end)
         } else {
             draft = nil
         }
         editor = nil
+        editorIndex = nil
         let w = panelWidth
         let root = NSView(frame: NSRect(x: 0, y: 0, width: w, height: 200))
         root.wantsLayer = true
@@ -284,6 +287,7 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
             editorHeight = e.heightAnchor.constraint(equalToConstant: 18)
             editorHeight?.isActive = true
             editor = e
+            editorIndex = index
             fitEditor()
             rows.append(e)
             rows.append(makeLabel("⏎ save · ⇧⏎ new line · esc cancel", NSFont.systemFont(ofSize: 10.5), Theme.dim, lines: 1))
