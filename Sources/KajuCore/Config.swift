@@ -6,6 +6,8 @@ import Foundation
 public struct Config: Codable, Equatable {
     /// Global hotkey, e.g. "ctrl+opt+k". Modifiers: cmd, ctrl, opt (or alt), shift.
     public var hotkey: String = "ctrl+opt+k"
+    /// Hotkey that opens the selected markdown path in kaju's viewer.
+    public var openHotkey: String = "ctrl+opt+o"
     /// Tags cycled with ⇧⇥ in the comment input.
     public var tags: [String] = ["fix", "question", "nit"]
     /// Absolute path to tmux; found automatically when nil.
@@ -14,6 +16,8 @@ public struct Config: Codable, Equatable {
     public var tmuxSocket: String?
     /// Generic tier: how recent a clipboard change must be to count as a selection.
     public var clipboardWindowSeconds: Double = 30
+    /// Read the front Claude Code pane's screen for markdown paths, for the document tray.
+    public var watchScreen: Bool = true
 
     public init() {}
 
@@ -21,10 +25,12 @@ public struct Config: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Config()
         hotkey = try c.decodeIfPresent(String.self, forKey: .hotkey) ?? d.hotkey
+        openHotkey = try c.decodeIfPresent(String.self, forKey: .openHotkey) ?? d.openHotkey
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? d.tags
         tmuxPath = try c.decodeIfPresent(String.self, forKey: .tmuxPath)
         tmuxSocket = try c.decodeIfPresent(String.self, forKey: .tmuxSocket)
         clipboardWindowSeconds = try c.decodeIfPresent(Double.self, forKey: .clipboardWindowSeconds) ?? d.clipboardWindowSeconds
+        watchScreen = try c.decodeIfPresent(Bool.self, forKey: .watchScreen) ?? d.watchScreen
     }
 
     public static var standardURL: URL {
@@ -45,6 +51,13 @@ public struct Config: Codable, Equatable {
             try? data.write(to: url)
         }
         return c
+    }
+
+    /// Write the config (used by settings changed from the menu).
+    public func save(to url: URL = standardURL) {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(self) { try? data.write(to: url, options: .atomic) }
     }
 }
 

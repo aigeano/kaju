@@ -26,12 +26,24 @@ final class TmuxAdapter: TerminalAdapter {
               let pane = tmux.activePane(client: client) else { return nil }
         let adapter = TmuxAdapter(host: host, hostTarget: hostTarget, tmux: tmux)
         var t = hostTarget
-        t.key = "tmux:\(pane.address)"
+        t.key = pane.key
         t.label = "tmux \(pane.address)"
         t.tty = pane.tty
         t.ref["tmuxPane"] = pane.id
         t.ref["tmuxClient"] = client
         return (adapter, t)
+    }
+
+    /// Wrap a host target around a specific pane (for `kaju open`), whose client is on the host's tty.
+    static func wrap(_ host: TerminalAdapter, _ hostTarget: Target, tmux: Tmux, paneID: String, client: String) -> (TmuxAdapter, Target)? {
+        guard let pane = tmux.pane(id: paneID) else { return nil }
+        var t = hostTarget
+        t.key = pane.key
+        t.label = "tmux \(pane.address)"
+        t.tty = pane.tty
+        t.ref["tmuxPane"] = pane.id
+        t.ref["tmuxClient"] = client
+        return (TmuxAdapter(host: host, hostTarget: hostTarget, tmux: tmux), t)
     }
 
     func target(app: NSRunningApplication) -> Target? { nil }  // created through wrap()
@@ -42,11 +54,17 @@ final class TmuxAdapter: TerminalAdapter {
     }
 
     func windowFrame(_ t: Target) -> NSRect? { host.windowFrame(hostTarget) }
+    /// The tmux pane's part of the host's content area, so overlays dock on that pane alone.
+    func contentArea(_ t: Target) -> NSRect? {
+        guard let area = host.contentArea(hostTarget) else { return nil }
+        guard let id = t.ref["tmuxPane"], let l = tmux.layout(paneID: id, client: t.ref["tmuxClient"]) else { return area }
+        return Tmux.area(of: l, in: area)
+    }
 
     /// Host tab selected AND the pane's tmux window is the active one.
     func isTabSelected(_ t: Target) -> Bool {
         guard host.isTabSelected(hostTarget), let id = t.ref["tmuxPane"], let pane = tmux.pane(id: id) else { return false }
-        return pane.windowActive
+        return pane.visible
     }
 
     func isClaudeRunning(_ t: Target) -> Bool? {

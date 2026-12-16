@@ -11,12 +11,41 @@ final class PaneSession {
     var panel: ReviewPanel?
     /// True while the review panel is being opened (its frame is fetched off the main thread).
     var panelPending = false
+    /// The markdown viewer docked over this pane (one at most) and what keeps it on the terminal.
+    var docked: ViewerController?
+    var follower: DockFollower?
+    /// A content-area fetch is running; the last full check of the area.
+    var areaPending = false
+    var areaDirty = false
+    var areaCheckedAt = Date.distantPast
+    /// The document the open comment input quotes from, if it came from a viewer.
+    var inputDoc: DocContext?
+    /// The pane's documents (from the hook and the screen) and their tray.
+    var docs = DocList()
+    var tray: DocTrayPanel?
+    /// Claude Code's folder, for showing documents relative to it.
+    var cwd: String?
+    /// Last time Claude Code was seen in front of the pane, and the last check.
+    var claudeSeenAt = Date()
+    var liveCheckedAt = Date.distantPast
+    var livePending = false
 
     init(target: Target, adapter: TerminalAdapter) {
         self.target = target
         self.adapter = adapter
     }
-    var isEmpty: Bool { input == nil && panel == nil && !panelPending }
+    var isEmpty: Bool { input == nil && panel == nil && !panelPending && docked == nil && docs.items.isEmpty && docs.dismissed.isEmpty }
+    var overlays: [PaneOverlay] { [docked?.docked, tray].compactMap { $0 } }
+}
+
+/// Where a comment from the viewer points.
+struct DocContext {
+    var file: String
+    var lines: LineRange
+    var before: String
+    var after: String
+    var mtime: Double?
+    weak var viewer: ViewerController?
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -25,6 +54,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let clipboard = ClipboardMonitor()
     private var hotkey: HotkeyManager!
     private var hotkeyOK = false
+    private var openHotkeyOK = false
+    private var viewers: [ViewerController] = []
+    /// The viewer last in front, so its pane's input and panel stay shown while you type a comment.
+    private weak var lastViewer: ViewerController?
+    private let openServer = OpenServer()
+    private var watcher: ScreenWatcher!
+    /// `kaju track` paths waiting for their pane lookup, and recent lookups per tty.
+    private var trackQueue = TrackQueue()
+    private var trackPanes: [String: (pane: (TerminalAdapter, Target), at: Date)] = [:]
+    /// Pane lookups for `kaju track`, so they never wait behind the work queue's AppleScript.
+    private let trackLookup = DispatchQueue(label: "kaju.track")
     private var statusItem: NSStatusItem!
     private var iterm: ITerm2Adapter?
     private var terminalApp: TerminalAppAdapter!
@@ -48,10 +88,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             it.onReady = { [weak self] in self?.restoreReviews(onlyITerm: true) }
             iterm = it
         }
-        hotkey = HotkeyManager { [weak self] in self?.trigger() }
+        hotkey = HotkeyManager()
         registerHotkey()
         Log.info("kaju started; hotkey \(hotkeyDisplay) \(hotkeyOK ? "registered" : "UNAVAILABLE"); tmux \(tmux?.path ?? "not found")")
         setUpStatusItem()
+        openServer.handleOpen = { [weak self] req, caller in self?.openRequest(req, caller: caller) ?? "error: kaju is quitting" }
+        openServer.handleTrack = { [weak self] req, caller in
+            DispatchQueue.main.async { self?.trackRequest(req, caller: caller) }
+        }
+        openServer.start()
+        watcher = ScreenWatcher(iterm: { [weak self] in self?.iterm }, terminalApp: terminalApp, tmux: { [weak self] in self?.tmux })
+        watcher.onFound = { [weak self] f in self?.addDocs(f.paths, .mentioned, adapter: f.adapter, target: f.target, cwd: f.cwd) }
         visibilityTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.updateVisibility() }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appActivated(_:)),
                                                           name: NSWorkspace.didActivateApplicationNotification, object: nil)
@@ -69,6 +116,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                 ofType: (name as NSString).pathExtension)
     }
 
+    /// The viewer's page, `viewer/index.html` in the resources.
+    static func viewerPage() -> String? {
+        if let dir = ProcessInfo.processInfo.environment["KAJU_RESOURCES"] {
+            return (dir as NSString).appendingPathComponent("viewer/index.html")
+        }
+        return Bundle.main.path(forResource: "index", ofType: "html", inDirectory: "viewer")
+    }
+
     /// Python with the `iterm2` package: $KAJU_PYTHON, the path written at build
     /// time (Resources/python-path), or kaju's own venv.
     static func pythonPath() -> String? {
@@ -83,9 +138,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: hotkey and menu
 
-    /// kaju has no menu bar, but text fields get ⌘V, ⌘C, ⌘X, ⌘A and ⌘Z only
-    /// through an Edit menu, so install one that is never shown.
+    /// Text fields get ⌘V, ⌘C, ⌘X, ⌘A and ⌘Z only through an Edit menu, so kaju
+    /// installs one. It is shown only while a markdown viewer is open (kaju then
+    /// has a Dock icon and a menu bar), along with ⌘R and ⌘W for the viewer.
     private func installEditMenu() {
+        let appMenu = NSMenu(title: "kaju")
+        appMenu.addItem(withTitle: "Hide kaju", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let file = NSMenu(title: "File")
+        file.addItem(withTitle: "Reload", action: #selector(ViewerWindow.reloadDocument(_:)), keyEquivalent: "r")
+        file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
         edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
@@ -94,22 +155,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        let item = NSMenuItem()
-        item.submenu = edit
         let main = NSMenu()
-        main.addItem(item)
+        for sub in [appMenu, file, edit] {
+            let item = NSMenuItem()
+            item.submenu = sub
+            main.addItem(item)
+        }
         NSApp.mainMenu = main
     }
 
     private func registerHotkey() {
-        if let h = Hotkey(config.hotkey) {
-            hotkeyOK = hotkey.register(h)
-        } else {
-            hotkeyOK = false
-        }
+        hotkey.unregisterAll()
+        hotkeyOK = Hotkey(config.hotkey).map { hotkey.register($0, id: 1) { [weak self] in self?.trigger() } } ?? false
+        openHotkeyOK = Hotkey(config.openHotkey).map { hotkey.register($0, id: 2) { [weak self] in self?.triggerOpen() } } ?? false
     }
 
     private var hotkeyDisplay: String { Hotkey(config.hotkey)?.display ?? config.hotkey }
+    private var openHotkeyDisplay: String { Hotkey(config.openHotkey)?.display ?? config.openHotkey }
 
     private func setUpStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -136,6 +198,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.isEnabled = false
             m.addItem(item)
         }
+        let watch = item("Watch terminal for documents", #selector(toggleWatch))
+        watch.state = config.watchScreen ? .on : .off
+        m.addItem(watch)
         m.addItem(.separator())
         m.addItem(item("Open Accessibility settings…", #selector(openAccessibility)))
         m.addItem(item("Reset permissions (after an upgrade)", #selector(resetPermissions)))
@@ -155,8 +220,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func warnings() -> [String] {
         var w: [String] = []
         if !hotkeyOK { w.append("Hotkey \(hotkeyDisplay) is unavailable (in use, or invalid in config)") }
+        if !openHotkeyOK { w.append("Hotkey \(openHotkeyDisplay) is unavailable (in use, or invalid in config)") }
         if let p = iterm?.problem, ITerm2Adapter.iTermRunning { w.append(p) }
         return w
+    }
+
+    @objc private func toggleWatch() {
+        config.watchScreen.toggle()
+        watcher.invalidate()
+        config.save()
+        Log.info("screen watching \(config.watchScreen ? "on" : "off")")
     }
 
     @objc private func menuComment() {
@@ -251,7 +324,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let front = NSWorkspace.shared.frontmostApplication else { return }
         // kaju itself in front means its input already has the keyboard. An open input
         // that lost focus to the terminal is reached below (session exists → focus(quote:)).
-        if front.processIdentifier == ProcessInfo.processInfo.processIdentifier { return }
+        if front.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+            // In a markdown viewer, comment on its selection.
+            viewers.first { $0.window.isKeyWindow }?.requestSelection()
+            return
+        }
+        // A docked viewer is key while the terminal stays the active app.
+        if let v = viewers.first(where: { $0.docked?.isKeyWindow == true }) {
+            v.requestSelection()
+            return
+        }
         let bundle = front.bundleIdentifier ?? ""
         work.async { [self] in
             guard let (adapter, target) = resolveTarget(app: front, bundle: bundle, iTermSession: iTermSession) else {
@@ -326,12 +408,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return s
     }
 
-    private func openInput(adapter: TerminalAdapter, target: Target, quote: String, anchor: NSPoint?) {
+    private func openInput(adapter: TerminalAdapter, target: Target, quote: String, anchor: NSPoint?, doc: DocContext? = nil) {
         let s = session(for: adapter, target)
         if let input = s.input {  // already open here: give it the new quote
+            if !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { s.inputDoc = doc }
             input.focus(quote: quote)
             return
         }
+        s.inputDoc = doc
         let input = CommentInput(anchor: anchor, quote: quote, pending: s.panel?.items.count ?? 0, tags: config.tags) { [weak self, weak s] result in
             guard let self, let s else { return }
             s.input = nil
@@ -343,20 +427,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func finishInput(_ s: PaneSession, _ result: CommentInput.Result?) {
         defer { cleanUp(s) }
-        guard let r = result else { returnFocus(s); return }  // Esc
-        let a = Annotation(quote: r.quote.trimmingCharacters(in: .whitespacesAndNewlines), comment: r.comment, tag: r.tag)
+        let doc = s.inputDoc
+        s.inputDoc = nil
+        guard let r = result else { returnFocus(s, viewer: doc?.viewer); return }  // Esc
+        var a = Annotation(quote: r.quote.trimmingCharacters(in: .whitespacesAndNewlines), comment: r.comment, tag: r.tag)
+        if let d = doc, !a.quote.isEmpty {
+            a.file = d.file
+            a.lines = d.lines
+            a.before = d.before
+            a.after = d.after
+            a.confirmedAt = d.mtime
+        }
         switch r.action {
         case .send:
-            deliver(Message.single(a), to: s, keepOnFailure: nil)
+            let changed = s.panel?.changed.contains(a.id) == true
+            deliver({ cwd in Message.single(a, cwd: cwd, stale: Self.isStale(a, changed: changed)) }, needsCwd: a.file != nil, to: s, keepOnFailure: nil)
         case .add:
             ensurePanel(s, items: []) { [weak self, weak s] in
                 guard let self, let s else { return }
                 s.panel?.add(a)
-                self.returnFocus(s)
+                self.returnFocus(s, viewer: doc?.viewer)
             }
         case .addAndSend:
             if s.panel == nil {  // no review yet: behaves like a plain send
-                deliver(Message.single(a), to: s, keepOnFailure: nil)
+                deliver({ cwd in Message.single(a, cwd: cwd, stale: Self.isStale(a, changed: false)) }, needsCwd: a.file != nil, to: s, keepOnFailure: nil)
             } else {
                 if !a.comment.isEmpty { s.panel?.add(a) }
                 sendReview(s)
@@ -392,7 +486,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, let s else { return }
             try? self.store.save(ReviewFile(key: s.target.key, label: s.target.label, items: items))
             s.input?.setPending(items.count)
+            s.docked?.refreshHighlights()
         }
+        p.onReveal = { [weak s] id in s?.docked?.focus(id) }
         p.onSend = { [weak self, weak s] _ in if let self, let s { self.sendReview(s) } }
         p.onDiscard = { [weak self, weak s] in
             guard let self, let s else { return }
@@ -400,28 +496,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             s.panel?.close()
             s.panel = nil
             s.input?.setPending(0)
+            s.docked?.refreshHighlights()
             self.cleanUp(s)
         }
         p.onEditingEnded = { [weak self, weak s] in if let self, let s { self.returnFocus(s) } }
         s.panel = p
         try? store.save(ReviewFile(key: s.target.key, label: s.target.label, items: items))
         s.input?.setPending(items.count)
+        s.docked?.refreshHighlights()
     }
 
     private func sendReview(_ s: PaneSession) {
         guard let p = s.panel, !p.items.isEmpty, !p.sending else { return }  // never twice
-        let sentCount = p.items.count
+        let items = p.items
+        let sent = Set(items.map(\.id))
         p.setSending(true)
-        deliver(Message.review(p.items), to: s) { [weak self, weak s] ok in
+        let changed = p.changed
+        deliver({ cwd in Message.review(items, cwd: cwd, stale: { Self.isStale($0, changed: changed.contains($0.id)) }) }, needsCwd: items.contains { $0.file != nil }, to: s) { [weak self, weak s] ok in
             guard let self, let s, let p = s.panel else { return }
             p.setSending(false)
             guard ok else { return }  // on failure the review stays open
-            p.removeSent(sentCount)   // comments added while sending stay in the panel
+            p.removeSent(sent)   // comments added while sending stay in the panel
             if p.items.isEmpty {
                 self.store.delete(key: s.target.key)
                 p.close()
                 s.panel = nil
                 s.input?.setPending(0)
+                s.docked?.refreshHighlights()
                 self.cleanUp(s)
             }
         }
@@ -431,9 +532,363 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if s.isEmpty { sessions[s.target.key] = nil }
     }
 
-    private func returnFocus(_ s: PaneSession) {
+    private func returnFocus(_ s: PaneSession, viewer: ViewerController? = nil) {
+        if let v = viewer, v.window.isVisible {
+            if let w = v.window as? ViewerWindow { w.bringForward() } else { v.window.makeKey() }   // docked: no activation
+            return
+        }
         let (a, t) = (s.adapter, s.target)
         work.async { a.activate(t) }
+    }
+
+    // MARK: markdown viewer
+
+    /// ⌃⌥O: open the markdown file whose path is selected in the front pane.
+    func triggerOpen() {
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        let bundle = front.bundleIdentifier ?? ""
+        work.async { [self] in
+            guard let (adapter, target) = resolveTarget(app: front, bundle: bundle, iTermSession: nil) else {
+                DispatchQueue.main.async {
+                    self.alert("kaju works in terminal apps", "Select a markdown file path in Claude Code's output, then press \(self.openHotkeyDisplay).")
+                }
+                return
+            }
+            let selection = captureSelection(adapter: adapter, target: target)
+            guard let c = DocPath.clean(selection) else {
+                DispatchQueue.main.async {
+                    self.alert("No path selected", "Select a markdown file path in Claude Code's output, then press \(self.openHotkeyDisplay).")
+                }
+                return
+            }
+            let cwd = target.tty.flatMap { WorkingDirectory.of(tty: $0) }
+            let git = cwd.flatMap { WorkingDirectory.gitRoot(from: $0) }
+            let result = DocPath.resolve(c.path, cwd: cwd, gitRoot: git, isFile: DocPath.isRegularFile)
+            Log.info("open for \(adapter.name) \(target.key): \(result.map { _ in "found" })")
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let path):
+                    self.openViewer(path, line: c.line, heading: nil, bind: (adapter, target))
+                case .failure(.notMarkdown):
+                    self.alert("kaju opens markdown files", "“\(c.path)” is not a .md or .markdown file.")
+                case .failure(.notFound):
+                    self.alert("File not found", "kaju could not find “\(c.path)” in Claude Code's folder or its git repository.")
+                case .failure(.relativeWithoutDirectory):
+                    self.alert("Use a full path here", "kaju cannot see this terminal's working folder, so only full paths (or ~/...) work in it.")
+                }
+            }
+        }
+    }
+
+    /// Open (or bring back) a viewer for a file: docked over its pane when bound, else in its own window.
+    func openViewer(_ path: String, line: Int?, heading: String?, bind: (TerminalAdapter, Target)?) {
+        if let bind, let s = sessions[bind.1.key], let v = s.docked, v.file == path {
+            v.scroll(line: line, heading: heading)
+            v.docked?.applyVisibility()
+            return
+        }
+        if bind == nil, let v = viewers.first(where: { $0.file == path && $0.sessionKey == nil }) {
+            (v.window as? ViewerWindow)?.bringForward()
+            v.scroll(line: line, heading: heading)
+            return
+        }
+        guard let v = ViewerController(file: path, sessionKey: bind?.1.key, label: bind?.1.label, line: line, heading: heading) else {
+            alert("kaju cannot show this file", "The viewer is missing from kaju's installation. Reinstall kaju.")
+            return
+        }
+        v.onClosed = { [weak self] v in self?.viewerClosed(v) }
+        v.onKey = { [weak self] v in
+            self?.lastViewer = v
+            self?.updateVisibility()
+        }
+        v.onNote = { [weak self] v, target, heading in self?.openNote(target, heading: heading, from: v) }
+        viewers.append(v)
+        guard let bind, let panel = v.docked else {
+            let previous = viewers.last { $0 !== v && $0.docked == nil }?.window
+            updateDockPolicy()
+            (v.window as? ViewerWindow)?.show(cascadeFrom: previous)
+            Log.info("viewer opened unbound")
+            return
+        }
+        let s = session(for: bind.0, bind.1)
+        if let old = s.docked {   // one docked viewer per pane: the new document replaces it
+            s.docked = nil        // detached first, so closing it cannot end the session
+            old.window.close()
+        }
+        v.highlights = { [weak s, weak v] in
+            guard let s, let v else { return [] }
+            return (s.panel?.items ?? []).filter { $0.file == v.file }
+        }
+        v.onSelection = { [weak self, weak s] v, sel in
+            guard let self, let s else { return }
+            let doc = DocContext(file: v.file, lines: sel.lines, before: sel.before, after: sel.after, mtime: v.mtime, viewer: v)
+            self.openInput(adapter: s.adapter, target: s.target, quote: sel.text, anchor: sel.anchor, doc: doc)
+        }
+        v.onHighlightClick = { [weak s] id in s?.panel?.reveal(id) }
+        v.onRendered = { [weak s] _, results, mtime in
+            guard let s, let p = s.panel else { return }
+            var found: [UUID: (LineRange, Double?)] = [:]
+            var gone = p.changed
+            for r in results {
+                if r.found, let l = r.lines { found[r.id] = (l, mtime); gone.remove(r.id) } else { gone.insert(r.id) }
+            }
+            p.changed = gone
+            p.updateLines(found)
+        }
+        let (adapter, target) = (s.adapter, s.target)   // kept: closing may end the session first
+        panel.onEscape = { [weak self] in self?.work.async { adapter.activate(target) } }
+        panel.docs = { [weak self, weak s] in
+            guard let self, let s else { return [] }
+            return s.docs.items.map { ("\(($0.path as NSString).lastPathComponent) · \(self.folderLabel($0.path, cwd: s.cwd))", $0.path) }
+        }
+        panel.onPickDoc = { [weak self, weak s] path in
+            guard let self, let s else { return }
+            self.openViewer(path, line: nil, heading: nil, bind: (s.adapter, s.target))
+        }
+        s.docked = v
+        s.tray?.hasViewer = true
+        ensureFollower(s)
+        refreshDockArea(s)   // shows the viewer once the pane's area is known
+        Log.info("viewer docked for \(s.target.key)")
+    }
+
+    /// Keep the pane's overlays on its terminal window while it has any; stop when it has none.
+    private func ensureFollower(_ s: PaneSession) {
+        if s.overlays.isEmpty {
+            s.follower?.stop()
+            s.follower = nil
+            return
+        }
+        guard s.follower == nil else { return }
+        let f = DockFollower(pid: s.target.pid, windowID: s.target.windowID,
+                             overlays: { [weak s] in s?.overlays ?? [] },
+                             refreshArea: { [weak self, weak s] in if let self, let s { self.refreshDockArea(s) } })
+        s.follower = f
+        f.start()
+    }
+
+    /// Fetch the pane's content area (off the main thread) and place its docked viewer and tray.
+    /// At most one fetch at a time per pane, so a continuous resize does not pile them up.
+    private func refreshDockArea(_ s: PaneSession) {
+        guard !s.areaPending else { s.areaDirty = true; return }
+        s.areaPending = true
+        s.areaDirty = false
+        let (a, t) = (s.adapter, s.target)
+        work.async {
+            let area = a.contentArea(t)
+            DispatchQueue.main.async {
+                s.areaPending = false
+                if s.areaDirty { self.refreshDockArea(s) }   // the window changed again meanwhile
+                for o in s.overlays {
+                    if let area { o.area = area }
+                    o.applyVisibility()
+                }
+            }
+        }
+    }
+
+    /// `kaju open`: bind to the caller's pane if it maps to exactly one, else open unbound.
+    /// Called on the socket's queue; the pane lookup runs on the work queue.
+    private func openRequest(_ req: OpenRequest, caller: OpenServer.Caller) -> String {
+        let bind = caller.hit.flatMap { hit in
+            work.sync { pane(forTTY: hit.tty, kind: caller.kind, tmuxSocket: req.tmuxSocket, uid: caller.uid) }
+        }
+        Log.info("kaju open: caller tty \(caller.hit == nil ? "none" : "found"), \(bind.map { "bound to \($0.1.key)" } ?? "unbound")")
+        DispatchQueue.main.async { self.openViewer(req.path, line: req.line, heading: nil, bind: bind) }
+        return bind == nil ? "unbound" : "ok"
+    }
+
+    /// The one pane with this tty in tmux (attached to exactly one client), iTerm2 or Terminal.app.
+    private func pane(forTTY tty: String, kind: TerminalKind, tmuxSocket: String?, uid: uid_t, ask: Bool = true) -> (TerminalAdapter, Target)? {
+        let socket = TmuxSocket.accept(tmuxSocket, callerUID: uid, socketOwner: TmuxSocket.owner)
+        let server = socket.flatMap { s in tmux.map { Tmux(path: $0.path, socket: s) } } ?? tmux
+        if let server, let p = server.pane(forTTY: tty) {
+            let clients = server.clients(session: p.session)
+            guard clients.count == 1 else { return nil }
+            let clientKind = TerminalKind.of(clients[0].pid, parent: OpenServer.parent, executable: OpenServer.executable)
+            guard let host = hostPane(forTTY: clients[0].tty, kind: clientKind, ask: ask) else { return nil }
+            return TmuxAdapter.wrap(host.0, host.1, tmux: server, paneID: p.id, client: clients[0].tty)
+        }
+        return hostPane(forTTY: tty, kind: kind, ask: ask)
+    }
+
+    /// The pane with this tty in the terminal app the caller runs under. Only that app is asked,
+    /// so kaju never asks Terminal.app (and its Automation prompt) about an iTerm2 session.
+    private func hostPane(forTTY tty: String, kind: TerminalKind, ask: Bool = true) -> (TerminalAdapter, Target)? {
+        switch kind {
+        case .iTerm2:
+            guard let it = iterm, it.available, let t = it.target(tty: tty) else { return nil }
+            return (it, t)
+        case .terminalApp:
+            return terminalApp.target(tty: tty, ask: ask).map { (terminalApp, $0) }
+        case .unknown:
+            return nil
+        }
+    }
+
+    // MARK: document tray
+
+    /// `kaju track`: queue the path for its tty; the first path of a burst starts one pane lookup,
+    /// which then adds every path queued for that tty meanwhile.
+    private func trackRequest(_ req: OpenRequest, caller: OpenServer.Caller) {
+        guard let tty = caller.hit?.tty, trackQueue.add(req.path, tty: tty) else { return }
+        trackPanes = trackPanes.filter { Date().timeIntervalSince($0.value.at) < 30 }
+        if let c = trackPanes[tty] {
+            finishTrack(tty, c.pane)
+            return
+        }
+        trackLookup.async { [self] in
+            // Never prompt from a hook: Terminal.app is asked only if kaju may already control it.
+            let p = pane(forTTY: tty, kind: caller.kind, tmuxSocket: req.tmuxSocket, uid: caller.uid, ask: false)
+            DispatchQueue.main.async {
+                if let p { self.trackPanes[tty] = (p, Date()) }
+                self.finishTrack(tty, p)
+            }
+        }
+    }
+
+    private func finishTrack(_ tty: String, _ pane: (TerminalAdapter, Target)?) {
+        let items = trackQueue.take(tty: tty)
+        guard let (a, t) = pane else { Log.info("kaju track: no Claude Code pane found for the caller"); return }
+        addDocs(items.map(\.path), .edited, adapter: a, target: t, cwd: nil, at: items.map(\.at))
+    }
+
+    /// Add resolved document paths to a pane's tray.
+    /// `at`: when each path was received (edits from the hook); now when nil.
+    private func addDocs(_ paths: [String], _ source: DocList.Source, adapter: TerminalAdapter, target: Target, cwd: String?,
+                         at times: [Double]? = nil) {
+        let s = sessions[target.key] ?? session(for: adapter, target)
+        let wasEmpty = s.docs.items.isEmpty
+        if let cwd { s.cwd = cwd }
+        var changed = false
+        let now = Date().timeIntervalSince1970
+        for (i, p) in paths.enumerated() where s.docs.add(p, source, at: times?[i] ?? now) { changed = true }
+        guard changed else { return }
+        if wasEmpty {
+            s.claudeSeenAt = Date()
+            s.liveCheckedAt = .distantPast   // fetch the cwd for folder labels soon
+        }
+        if source == .edited { Log.info("tray: \(paths.count) edited document(s) for \(target.key)") }
+        docsChanged(s)
+    }
+
+    /// Show the pane's documents in its tray, creating or removing the tray as needed.
+    private func docsChanged(_ s: PaneSession) {
+        if s.docs.items.isEmpty {
+            s.tray?.orderOut(nil)
+            s.tray = nil
+            ensureFollower(s)
+            cleanUp(s)
+            return
+        }
+        let tray = s.tray ?? {
+            let t = DocTrayPanel()
+            t.onOpen = { [weak self, weak s] path in
+                guard let self, let s else { return }
+                self.openViewer(path, line: nil, heading: nil, bind: (s.adapter, s.target))
+            }
+            t.onDismiss = { [weak self, weak s] path in
+                guard let self, let s else { return }
+                s.docs.dismiss(path)
+                self.docsChanged(s)
+            }
+            t.onClear = { [weak self, weak s] in
+                guard let self, let s else { return }
+                s.docs.dismissAll()
+                self.docsChanged(s)
+            }
+            s.tray = t
+            return t
+        }()
+        tray.hasViewer = s.docked != nil
+        tray.rows = s.docs.items.map {
+            DocTrayPanel.Row(path: $0.path, name: ($0.path as NSString).lastPathComponent,
+                             folder: folderLabel($0.path, cwd: s.cwd), edited: $0.source == .edited)
+        }
+        if tray.area == nil || s.follower == nil {
+            ensureFollower(s)
+            refreshDockArea(s)
+        }
+        tray.applyVisibility()
+    }
+
+    /// A document's folder, relative to Claude Code's folder when inside it.
+    private func folderLabel(_ path: String, cwd: String?) -> String {
+        let dir = (path as NSString).deletingLastPathComponent
+        if let cwd, dir == cwd { return "./" }
+        if let cwd, dir.hasPrefix(cwd + "/") { return String(dir.dropFirst(cwd.count + 1)) + "/" }
+        return (dir as NSString).abbreviatingWithTildeInPath + "/"
+    }
+
+    /// Forget a pane's documents once Claude Code has not been in front for 30 s (or its tty is gone).
+    /// Liveness is checked at most every 10 s per pane, on the work queue.
+    private func checkDocsLifetime(_ s: PaneSession) {
+        guard !s.docs.items.isEmpty || !s.docs.dismissed.isEmpty, !s.livePending, Date().timeIntervalSince(s.liveCheckedAt) >= 10 else { return }
+        s.livePending = true
+        s.liveCheckedAt = Date()
+        let (a, t) = (s.adapter, s.target)
+        work.async {
+            let ttyExists = t.tty.map { FileManager.default.fileExists(atPath: $0) } ?? true
+            let alive = ttyExists && (a.isClaudeRunning(t) ?? true)
+            let cwd = alive ? t.tty.flatMap { WorkingDirectory.of(tty: $0) } : nil
+            DispatchQueue.main.async {
+                s.livePending = false
+                if alive {
+                    s.claudeSeenAt = Date()
+                    if let cwd, cwd != s.cwd { s.cwd = cwd; self.docsChanged(s) }
+                } else if Date().timeIntervalSince(s.claudeSeenAt) >= 30 || !ttyExists {
+                    Log.info("tray cleared for \(t.key): Claude Code is gone")
+                    s.docs.clear()
+                    self.watcher.forget(t.key)
+                    self.docsChanged(s)
+                }
+            }
+        }
+    }
+
+    /// A [[link]] clicked in a viewer: open that note, bound to the same pane.
+    private func openNote(_ target: String, heading: String, from v: ViewerController) {
+        let file = v.file
+        let s = v.sessionKey.flatMap { sessions[$0] }
+        work.async { [self] in
+            let path = NoteResolver.shared.open(target, from: file)
+            DispatchQueue.main.async { [weak v] in
+                // The viewer was closed, or another document replaced it in its pane: drop the result.
+                guard let v, self.viewers.contains(where: { $0 === v }), s.map({ $0.docked === v }) ?? true else { return }
+                guard let path else { self.alert("Note not found", "kaju could not find “\(target)” in this vault."); return }
+                self.openViewer(path, line: nil, heading: heading.isEmpty ? nil : heading, bind: s.map { ($0.adapter, $0.target) })
+            }
+        }
+    }
+
+    private func viewerClosed(_ v: ViewerController) {
+        viewers.removeAll { $0 === v }
+        if let key = v.sessionKey, let s = sessions[key], s.docked === v {
+            s.docked = nil
+            s.tray?.hasViewer = false
+            ensureFollower(s)
+            cleanUp(s)
+        }
+        updateDockPolicy()
+    }
+
+    /// A Dock icon and menu bar while an unbound viewer is open, so it can be found with ⌘-Tab.
+    /// Docked viewers sit on their terminal and need neither.
+    private func updateDockPolicy() {
+        let want: NSApplication.ActivationPolicy = viewers.contains { $0.docked == nil } ? .regular : .accessory
+        if NSApp.activationPolicy() != want { NSApp.setActivationPolicy(want) }
+    }
+
+    /// Lines of a document comment may have moved: its text was not found again, or the
+    /// file changed after its lines were last confirmed.
+    /// Whether a comment's line label may be out of date. Called while the message is built,
+    /// so a file changed after Send is still caught; `changed` is the review panel's mark.
+    private static func isStale(_ a: Annotation, changed: Bool) -> Bool {
+        guard let file = a.file else { return false }
+        if changed { return true }
+        let now = (try? FileManager.default.attributesOfItem(atPath: file)[.modificationDate] as? Date)?.timeIntervalSince1970
+        return now != a.confirmedAt
     }
 
     // MARK: delivery
@@ -441,9 +896,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Deliver text to a pane, with the safety rules: submit only when Claude
     /// Code is confirmed in the foreground, paste only when the adapter cannot
     /// tell, and type nothing when it is known not to be running.
-    private func deliver(_ text: String, to s: PaneSession, keepOnFailure done: ((Bool) -> Void)?) {
+    private func deliver(_ make: @escaping (String?) -> String, needsCwd: Bool, to s: PaneSession, keepOnFailure done: ((Bool) -> Void)?) {
         let (a, t) = (s.adapter, s.target)
         work.async { [self] in
+            // Document comments show paths relative to Claude Code's working directory.
+            let cwd = needsCwd ? t.tty.flatMap { WorkingDirectory.of(tty: $0) } : nil
+            let text = make(cwd)
             let live = a.isClaudeRunning(t)
             let result: DeliveryResult
             if live == false {
@@ -476,28 +934,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var visibilityBusy = false
 
     private func updateVisibility() {
-        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let front = frontApp?.processIdentifier
         let me = ProcessInfo.processInfo.processIdentifier
+        if config.watchScreen, let frontApp, front != me { watcher.tick(front: frontApp) }
         let group = DispatchGroup()
+        // While a viewer is in front, show only its own pane's input and panel.
+        let key = NSApp.keyWindow
+        // A key input or review panel belongs to its own pane: a terminal comment in pane B while
+        // viewer A was last key must keep B shown, not A.
+        let owner = sessions.values.first { $0.input?.panel === key || $0.panel?.panel === key }
+        let viewerKey: String??
+        if front != me {
+            viewerKey = nil
+        } else if let v = viewers.first(where: { $0.window === key }) {
+            viewerKey = .some(v.sessionKey)
+        } else if key is InputPanel || key is TrayPanel, let v = lastViewer {
+            viewerKey = .some(owner?.target.key ?? v.sessionKey)
+        } else {
+            viewerKey = nil
+        }
         for s in sessions.values {
-            let appShown = front == s.target.pid || front == me
+            var appShown = front == s.target.pid || front == me
+            if let vk = viewerKey {
+                appShown = vk == s.target.key
+                if appShown { s.input?.tabShown = true; s.panel?.tabShown = true; s.overlays.forEach { $0.tabShown = true } }
+            }
+            checkDocsLifetime(s)
+            let overlays = s.overlays
             s.input?.appShown = appShown
             s.panel?.appShown = appShown
+            for o in overlays { o.appShown = appShown }
             if !appShown || front == me {
                 s.input?.applyVisibility()
                 s.panel?.applyVisibility()
+                overlays.forEach { $0.applyVisibility() }
                 continue
             }
             // Skip the tab check while the previous one is still running, so slow
             // answers (a busy helper, AppleScript) never pile up ahead of hotkeys.
             if visibilityBusy { continue }
             let (a, t) = (s.adapter, s.target)
+            let checkArea = !overlays.isEmpty && Date().timeIntervalSince(s.areaCheckedAt) >= 5
+            if checkArea { s.areaCheckedAt = Date() }
             group.enter()
             work.async {
                 let selected = a.isTabSelected(t)
+                // The pane's area can change without the window moving (splits, tabs): check it
+                // every few seconds (moves and resizes are caught at once by the follower).
+                let area = selected && checkArea ? a.contentArea(t) : nil
                 DispatchQueue.main.async {
                     s.input?.tabShown = selected
                     s.panel?.tabShown = selected
+                    for o in overlays {
+                        o.tabShown = selected
+                        if let area { o.area = area }
+                        o.applyVisibility()
+                    }
                     s.input?.applyVisibility()
                     s.panel?.applyVisibility()
                     group.leave()
