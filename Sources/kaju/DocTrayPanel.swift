@@ -80,6 +80,11 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
 
     // MARK: contents
 
+    /// The size the tray wants (saved width, rows); place() caps it to the screen.
+    private var preferred = NSSize.zero
+    private weak var scroll: NSScrollView?
+    private weak var edge: EdgeHandle?
+
     private func rebuild() {
         root.subviews.forEach { $0.removeFromSuperview() }
         let collapsed = Self.collapsed
@@ -87,6 +92,7 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
         let listHeight = collapsed ? 0 : min(CGFloat(rows.count) * Self.rowHeight, Self.maxListHeight)
         // Size the window before adding views, so their resizing rules do not shrink them again.
         let top = frame.maxY, right = frame.maxX
+        preferred = NSSize(width: width, height: Self.headerHeight + listHeight)
         setFrame(NSRect(x: right - width, y: top - Self.headerHeight - listHeight,
                         width: width, height: Self.headerHeight + listHeight), display: false)
         let header = TrayHeader(frame: NSRect(x: 0, y: 0, width: width, height: Self.headerHeight))
@@ -120,11 +126,13 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
             list.autoresizingMask = [.width]
             scroll.documentView = list
             root.addSubview(scroll)
+            self.scroll = scroll
             height += listHeight
             // The left edge: drag to change the width; the right edge stays put.
             let edge = EdgeHandle(frame: NSRect(x: 0, y: 0, width: 5, height: height))
             edge.onDrag = { [weak self] x in self?.resize(toLeftEdge: x) }
             root.addSubview(edge)
+            self.edge = edge
         }
         root.needsDisplay = true
         place()
@@ -135,18 +143,25 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
 
     private func place() {
         guard let area else { return }
-        var size = frame.size
         let off = Self.offset
         // Anywhere on the pane's screen, so it can be moved off the pane (over another split, say).
         let screen = NSScreen.mostOf(area)?.visibleFrame ?? area
         // Never larger than the screen, so the clamps below keep it whole on it.
-        size = NSSize(width: min(size.width, screen.width), height: min(size.height, screen.height))
+        // From the preferred size, so it grows back when the pane moves to a larger screen.
+        let want = preferred == .zero ? frame.size : preferred   // not built yet
+        let size = NSSize(width: min(want.width, screen.width), height: min(want.height, screen.height))
         var x = area.maxX + off.x - size.width
         var y = area.maxY + off.y - size.height
         x = min(max(x, screen.minX), screen.maxX - size.width)
         y = min(max(y, screen.minY), screen.maxY - size.height)
         let f = NSRect(x: x, y: y, width: size.width, height: size.height)
         if f != frame { setFrame(f, display: true) }
+        // The list gets what is left under the header, and scrolls if its rows need more.
+        if let scroll, let list = scroll.documentView {
+            scroll.frame.size.height = max(0, size.height - Self.headerHeight)
+            scroll.hasVerticalScroller = list.frame.height > scroll.frame.height
+        }
+        edge?.frame.size.height = size.height
     }
 
     private func resize(toLeftEdge x: CGFloat) {
@@ -157,6 +172,7 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
         }
         guard w != frame.width else { return }   // this tray's width: another tray may have saved this one
         Self.width = w
+        preferred.width = w
         setFrame(NSRect(x: frame.maxX - w, y: frame.minY, width: w, height: frame.height), display: true)
     }
 
