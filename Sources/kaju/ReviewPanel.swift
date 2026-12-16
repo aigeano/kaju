@@ -15,6 +15,10 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
     private var draft: (id: UUID, text: String, selection: NSRange)?
     /// The comment the current editor belongs to (editingID may already name the next one).
     private var editorID: UUID?
+    /// The list's scroll view, so a rebuild can keep its position.
+    private var scrollView: NSScrollView?
+    /// A card to scroll into view after the next rebuild.
+    private var revealIndex: Int?
     private var editorHeight: NSLayoutConstraint?
     private var discardArmed = false
     private let host: NSRect
@@ -103,6 +107,7 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
     func reveal(_ id: UUID) {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         open.insert(i)
+        revealIndex = i
         renderPanel()
     }
 
@@ -162,8 +167,11 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
             list.addArrangedSubview(makeLabel("Select text, press the hotkey, comment.\nComments collect here until you send them.",
                                               Theme.mono(11), Theme.dim, width: w - 28))
         }
+        let keepY = scrollView?.contentView.bounds.origin.y   // the rebuilt list starts where this one was
+        var cards: [NSView] = []
         for (i, item) in items.enumerated() {
             let c = card(item, index: i)
+            cards.append(c)
             list.addArrangedSubview(c)
             c.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
         }
@@ -176,6 +184,7 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.documentView = doc
+        scrollView = scroll
         NSLayoutConstraint.activate([
             list.topAnchor.constraint(equalTo: doc.topAnchor),
             list.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
@@ -220,6 +229,15 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
         placing = true
         panel.setFrame(NSRect(x: topRight.x - w, y: topRight.y - h, width: w, height: h), display: true)
         placing = false
+        root.layoutSubtreeIfNeeded()
+        if let i = revealIndex, cards.indices.contains(i) {
+            cards[i].scrollToVisible(cards[i].bounds)
+        } else if let y = keepY {
+            let maxY = max(0, doc.frame.height - scroll.contentView.bounds.height)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: min(y, maxY)))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        revealIndex = nil
         if let e = editor {
             panel.makeFirstResponder(e)
             let length = (e.stringValue as NSString).length
