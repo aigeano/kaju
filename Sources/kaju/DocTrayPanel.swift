@@ -135,12 +135,14 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
 
     private func place() {
         guard let area else { return }
-        let size = frame.size
+        var size = frame.size
         let off = Self.offset
-        var x = area.maxX + off.x - size.width
-        var y = area.maxY + off.y - size.height
         // Anywhere on the pane's screen, so it can be moved off the pane (over another split, say).
         let screen = NSScreen.mostOf(area)?.visibleFrame ?? area
+        // Never larger than the screen, so the clamps below keep it whole on it.
+        size = NSSize(width: min(size.width, screen.width), height: min(size.height, screen.height))
+        var x = area.maxX + off.x - size.width
+        var y = area.maxY + off.y - size.height
         x = min(max(x, screen.minX), screen.maxX - size.width)
         y = min(max(y, screen.minY), screen.maxY - size.height)
         let f = NSRect(x: x, y: y, width: size.width, height: size.height)

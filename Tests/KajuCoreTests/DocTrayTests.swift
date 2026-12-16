@@ -145,6 +145,10 @@ import Testing
         for i in 0..<ResolveCache.cap { c.store("k\(i)", "/k\(i)", now: 1) }
         #expect(c.lookup("a.md", now: 1) == .unknown)          // oldest dropped
         #expect(c.lookup("k499", now: 1) == .hit("/k499"))
+        // Recent misses past the cap: the newest are kept.
+        for i in 0...ResolveCache.cap { c.store("m\(i)", nil, now: 20 + Double(i) / 1000) }
+        #expect(c.lookup("m0", now: 21) == .unknown)
+        #expect(c.lookup("m\(ResolveCache.cap)", now: 21) == .miss)
     }
 }
 

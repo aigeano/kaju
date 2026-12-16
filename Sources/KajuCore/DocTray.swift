@@ -149,7 +149,13 @@ public struct ResolveCache {
         guard let path else {
             if hits.removeValue(forKey: key) != nil { order.removeAll { $0 == key } }
             misses[key] = now
-            if misses.count > Self.cap { misses = misses.filter { now - $0.value < Self.missSeconds } }
+            if misses.count > Self.cap {
+                misses = misses.filter { now - $0.value < Self.missSeconds }
+                // Still over the cap with only recent misses: keep the newest.
+                if misses.count > Self.cap {
+                    misses = Dictionary(uniqueKeysWithValues: misses.sorted { $0.value > $1.value }.prefix(Self.cap).map { ($0.key, $0.value) })
+                }
+            }
             return
         }
         misses.removeValue(forKey: key)
