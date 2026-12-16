@@ -8,12 +8,13 @@ import KajuCore
 final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDelegate, NSWindowDelegate {
     private(set) var items: [Annotation]
     private var open = Set<Int>()
-    private var editingIndex: Int?
+    /// The comment being edited, by id, so it stays the same comment when others are removed.
+    private var editingID: UUID?
     private var editor: NSTextField?
     /// The editor's unsaved text and selection, carried over when the panel is rebuilt.
-    private var draft: (index: Int, text: String, selection: NSRange)?
-    /// The card the current editor belongs to (editingIndex may already name the next card).
-    private var editorIndex: Int?
+    private var draft: (id: UUID, text: String, selection: NSRange)?
+    /// The comment the current editor belongs to (editingID may already name the next one).
+    private var editorID: UUID?
     private var editorHeight: NSLayoutConstraint?
     private var discardArmed = false
     private let host: NSRect
@@ -81,7 +82,7 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
     func removeSent(_ ids: Set<UUID>) {
         items.removeAll { ids.contains($0.id) }
         open.removeAll()
-        render()
+        if let id = editingID, ids.contains(id) { stopEditing() } else { render() }
     }
 
     /// New lines for document comments found again after the file changed. Saves only if something changed.
@@ -121,14 +122,14 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
 
     private func renderPanel() {
         // Rebuilding replaces the editor; keep what is typed in it (line updates can arrive meanwhile).
-        if let e = editor, let i = editorIndex {
+        if let e = editor, let id = editorID {
             let end = NSRange(location: (e.stringValue as NSString).length, length: 0)
-            draft = (i, e.stringValue, e.currentEditor()?.selectedRange ?? end)
+            draft = (id, e.stringValue, e.currentEditor()?.selectedRange ?? end)
         } else {
             draft = nil
         }
         editor = nil
-        editorIndex = nil
+        editorID = nil
         let w = panelWidth
         let root = NSView(frame: NSRect(x: 0, y: 0, width: w, height: 200))
         root.wantsLayer = true
@@ -223,7 +224,7 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
             panel.makeFirstResponder(e)
             let length = (e.stringValue as NSString).length
             var range = NSRange(location: length, length: 0)
-            if let d = draft, d.index == editingIndex, NSMaxRange(d.selection) <= length { range = d.selection }
+            if let d = draft, d.id == editingID, NSMaxRange(d.selection) <= length { range = d.selection }
             e.currentEditor()?.selectedRange = range
         }
         draft = nil
@@ -234,7 +235,7 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
         c.wantsLayer = true
         c.layer?.backgroundColor = Theme.card.cgColor
         c.layer?.cornerRadius = 8
-        let editing = editingIndex == index
+        let editing = editingID == item.id
         if editing {
             c.layer?.borderWidth = 1
             c.layer?.borderColor = Theme.ginger.cgColor
@@ -272,7 +273,7 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
             rows.append(makeLabel("# " + item.tag, Theme.mono(11, .semibold), Theme.ginger, lines: 1))
         }
         if editing {
-            let e = NSTextField(string: draft.flatMap { $0.index == index ? $0.text : nil } ?? item.comment)
+            let e = NSTextField(string: draft.flatMap { $0.id == item.id ? $0.text : nil } ?? item.comment)
             e.font = Theme.mono(12)
             e.textColor = Theme.text
             e.backgroundColor = Theme.field
@@ -287,7 +288,7 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
             editorHeight = e.heightAnchor.constraint(equalToConstant: 18)
             editorHeight?.isActive = true
             editor = e
-            editorIndex = index
+            editorID = item.id
             fitEditor()
             rows.append(e)
             rows.append(makeLabel("⏎ save · ⇧⏎ new line · esc cancel", NSFont.systemFont(ofSize: 10.5), Theme.dim, lines: 1))
@@ -398,24 +399,41 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
     @objc private func startEdit(_ sender: NSButton) { if !sending { beginEditing(sender.tag) } }
 
     private func beginEditing(_ i: Int) {
-        editingIndex = i
+        guard items.indices.contains(i) else { return }
+        if saveEditor() { onChange?(items) }   // switching cards keeps what was typed in the first one
+        editingID = items[i].id
         panel.editing = true
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         renderPanel()
     }
 
+    /// Store the editor's text in the comment it belongs to (empty text keeps the old comment).
+    @discardableResult
+    private func saveEditor() -> Bool {
+        guard let id = editorID, let e = editor, let i = items.firstIndex(where: { $0.id == id }) else { return false }
+        let t = e.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, t != items[i].comment else { return false }
+        items[i].comment = t
+        return true
+    }
+
     private func endEditing(save keep: Bool) {
-        if keep, let i = editingIndex, let e = editor {
-            let t = e.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !t.isEmpty { items[i].comment = t }
-        }
-        editingIndex = nil
+        if keep { saveEditor() }
+        editingID = nil
+        editorID = nil
         editor = nil
         editorHeight = nil
         panel.editing = false
         render()
         onEditingEnded?()
+    }
+
+    /// The comment being edited is gone: drop its editor and draft without saving.
+    private func stopEditing() {
+        editor = nil
+        draft = nil
+        endEditing(save: false)
     }
 
     func controlTextDidChange(_ n: Notification) { fitEditor() }
@@ -436,14 +454,15 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
 
     @objc private func remove(_ sender: NSButton) {
         guard !sending else { return }  // keep the review as it is while it is being sent
-        items.remove(at: sender.tag)
+        guard items.indices.contains(sender.tag) else { return }
+        let removed = items.remove(at: sender.tag)
         open = Set(open.compactMap { $0 < sender.tag ? $0 : $0 > sender.tag ? $0 - 1 : nil })
-        render()
+        if removed.id == editingID { stopEditing() } else { render() }
     }
 
     @objc func sendAll() {
         guard !sending else { return }
-        if editingIndex != nil { endEditing(save: true) }
+        if editingID != nil { endEditing(save: true) }
         onSend?(items)
     }
 
