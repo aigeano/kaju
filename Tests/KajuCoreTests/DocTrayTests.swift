@@ -48,6 +48,8 @@ import Testing
         #expect(lines[3] == 12 && lines[4] == 3)
         // Paths with spaces are not found; only the last fragment comes through (a known false candidate).
         #expect(!paths("Updated \"notes/a b.md\"").contains("notes/a b.md"))
+        // Brackets inside a path are kept; only a tool header's are stripped.
+        #expect(paths("See /work/spec(v2)/plan.md") == ["/work/spec(v2)/plan.md"])
     }
 
     @Test func dedupesAndCaps() {
@@ -80,7 +82,7 @@ import Testing
         #expect(l.items.count == DocList.cap)
         #expect(l.items.first?.path == "/24.md")
         #expect(l.items.last?.path == "/5.md")   // newest first, the oldest five dropped
-        l.dismiss("/24.md")
+        l.dismiss("/24.md", at: 29)
         let r5 = l.add("/24.md", .mentioned, at: 30)
         #expect(!r5)         // stays gone on mentions
         let r6 = l.add("/24.md", .edited, at: 31)
@@ -95,7 +97,7 @@ import Testing
         var l = DocList()
         l.add("/a.md", .mentioned, at: 1)
         l.add("/b.md", .edited, at: 2)
-        l.dismissAll()
+        l.dismissAll(at: 2.5)
         #expect(l.items.isEmpty)
         let again = l.add("/a.md", .mentioned, at: 3)
         #expect(!again)
@@ -103,6 +105,10 @@ import Testing
         #expect(fresh)
         let edited = l.add("/b.md", .edited, at: 5)
         #expect(edited && l.items.map(\.path) == ["/b.md", "/c.md"])
+        // An edit received before the dismissal but added after it stays out.
+        l.dismiss("/c.md", at: 10)
+        let late = l.add("/c.md", .edited, at: 9)
+        #expect(!late && l.items.map(\.path) == ["/b.md"])
     }
 }
 
@@ -117,11 +123,11 @@ import Testing
         #expect(!r9)
         let r10 = q.add("/q/x.md", tty: "ttys2")
         #expect(r10)
-        #expect(q.take(tty: "ttys1") == ["/p/plan.md", "/p/notes.md"])
-        #expect(q.take(tty: "ttys1") == [])
+        #expect(q.take(tty: "ttys1").map(\.path) == ["/p/notes.md", "/p/plan.md"])   // a repeat moves to the end
+        #expect(q.take(tty: "ttys1").isEmpty)
         for i in 0..<30 { _ = q.add("/\(i).md", tty: "t") }
         let all = q.take(tty: "t")
-        #expect(all.count == TrackQueue.capPerTTY && all.last == "/29.md")
+        #expect(all.count == TrackQueue.capPerTTY && all.last?.path == "/29.md")
     }
 }
 

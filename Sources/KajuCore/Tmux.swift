@@ -1,4 +1,5 @@
 // Copyright 2026 Sagar Pandey. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
+import CoreGraphics
 import Foundation
 
 /// tmux support. tmux is never targeted on its own: it is used only when a
@@ -33,14 +34,20 @@ public struct Tmux {
         public var address: String    // "work:1.0" (session:window.pane), stable across server restarts
         public var windowActive: Bool
         public var title: String
+        public var server: String = ""   // the server's socket path, as tmux reports it
+
+        /// Unique across tmux servers: two servers can each have a "work:0.0".
+        public var key: String { server.isEmpty ? "tmux:\(address)" : "tmux:\(server):\(address)" }
     }
 
-    static let paneFormat = "#{pane_id}\t#{pane_tty}\t#{session_name}:#{window_index}.#{pane_index}\t#{window_active}\t#{pane_title}"
+    static let paneFormat = "#{pane_id}\t#{pane_tty}\t#{session_name}:#{window_index}.#{pane_index}\t#{window_active}\t#{socket_path}\t#{pane_title}"
 
     public static func parsePane(_ line: String) -> Pane? {
         let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
         guard f.count >= 5, f[0].hasPrefix("%") else { return nil }
-        return Pane(id: f[0], tty: f[1], address: f[2], windowActive: f[3] == "1", title: f[4])
+        if f.count == 5 { return Pane(id: f[0], tty: f[1], address: f[2], windowActive: f[3] == "1", title: f[4]) }
+        return Pane(id: f[0], tty: f[1], address: f[2], windowActive: f[3] == "1",
+                    title: f[5...].joined(separator: "\t"), server: f[4])
     }
 
     /// The client attached on a host terminal tty, if any (e.g. "/dev/ttys004").
@@ -61,6 +68,35 @@ public struct Tmux {
         run(["display-message", "-p", "-t", id, Tmux.paneFormat]).flatMap {
             Tmux.parsePane($0.trimmingCharacters(in: .newlines))
         }
+    }
+
+    /// Where a pane sits in its window, in cells: left, top, width, height, window width, window height.
+    public struct Layout: Equatable {
+        public var left, top, width, height, windowWidth, windowHeight: Int
+    }
+
+    static let layoutFormat = "#{pane_left} #{pane_top} #{pane_width} #{pane_height} #{window_width} #{window_height}"
+
+    public static func parseLayout(_ line: String) -> Layout? {
+        let n = line.split(separator: " ").compactMap { Int($0) }
+        guard n.count == 6, n[4] > 0, n[5] > 0 else { return nil }
+        return Layout(left: n[0], top: n[1], width: n[2], height: n[3], windowWidth: n[4], windowHeight: n[5])
+    }
+
+    public func layout(paneID: String) -> Layout? {
+        run(["display-message", "-p", "-t", paneID, Tmux.layoutFormat]).flatMap {
+            Tmux.parseLayout($0.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
+    /// The pane's part of `host` (the host terminal's content rectangle, bottom-left origin),
+    /// scaled from cells. A pane that fills its window gets all of `host`.
+    public static func area(of l: Layout, in host: CGRect) -> CGRect {
+        if l.width >= l.windowWidth && l.height >= l.windowHeight { return host }
+        let cw = host.width / CGFloat(l.windowWidth), ch = host.height / CGFloat(l.windowHeight)
+        return CGRect(x: host.minX + CGFloat(l.left) * cw,
+                      y: host.maxY - CGFloat(l.top + l.height) * ch,
+                      width: CGFloat(l.width) * cw, height: CGFloat(l.height) * ch).integral
     }
 
     /// The one pane whose tty is `tty`, or nil.

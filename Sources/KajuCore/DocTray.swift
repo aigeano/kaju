@@ -32,7 +32,8 @@ public enum DocMentions {
             var token = Substring(raw)
             // [text](path.md) and Claude Code's tool headers, Write(path.md): what is inside the brackets.
             if let open = token.range(of: "](") { token = token[open.upperBound...] }
-            else if let open = token.firstIndex(of: "("), open != token.startIndex { token = token[token.index(after: open)...] }
+            else if let open = token.firstIndex(of: "("), open != token.startIndex,
+                    token[..<open].allSatisfy(\.isLetter) { token = token[token.index(after: open)...] }
             // @path, as Claude Code writes file references.
             if token.first == "@" { token = token.dropFirst() }
             guard let c = DocPath.clean(String(token)), DocPath.isMarkdown(c.path), seen.insert(c.path).inserted else { continue }
@@ -53,19 +54,23 @@ public struct DocList: Equatable {
 
     public static let cap = 20
     public private(set) var items: [Item] = []
-    public private(set) var dismissed = Set<String>()
+    /// Dismissed paths and when they were dismissed.
+    public private(set) var dismissedAt: [String: Double] = [:]
+    public var dismissed: Set<String> { Set(dismissedAt.keys) }
 
     public init() {}
 
     /// Add a resolved real path. A mention of a listed document changes nothing; an edit
-    /// moves it to the top and marks it edited. Dismissed documents return only when edited.
+    /// moves it to the top and marks it edited. Dismissed documents return only when edited
+    /// after they were dismissed (an edit received before Clear, but added later, stays out).
     /// Returns true if the list changed.
     @discardableResult
     public mutating func add(_ path: String, _ source: Source, at time: Double) -> Bool {
         if source == .mentioned {
-            guard !dismissed.contains(path), !items.contains(where: { $0.path == path }) else { return false }
+            guard dismissedAt[path] == nil, !items.contains(where: { $0.path == path }) else { return false }
         } else {
-            dismissed.remove(path)
+            if let d = dismissedAt[path] { guard time >= d else { return false } }
+            dismissedAt[path] = nil
             items.removeAll { $0.path == path }
         }
         items.insert(Item(path: path, source: source, at: time), at: 0)
@@ -74,20 +79,20 @@ public struct DocList: Equatable {
     }
 
     /// Remove a document until it is next edited.
-    public mutating func dismiss(_ path: String) {
+    public mutating func dismiss(_ path: String, at time: Double = Date().timeIntervalSince1970) {
         items.removeAll { $0.path == path }
-        dismissed.insert(path)
+        dismissedAt[path] = time
     }
 
     /// The tray's Clear button: remove every document until it is next edited.
-    public mutating func dismissAll() {
-        dismissed.formUnion(items.map(\.path))
+    public mutating func dismissAll(at time: Double = Date().timeIntervalSince1970) {
+        for i in items { dismissedAt[i.path] = time }
         items.removeAll()
     }
 
     public mutating func clear() {
         items.removeAll()
-        dismissed.removeAll()
+        dismissedAt.removeAll()
     }
 }
 
@@ -96,24 +101,26 @@ public struct DocList: Equatable {
 /// with `take(tty:)` (in a `defer`), or later paths for the tty never start another one.
 public struct TrackQueue {
     public static let capPerTTY = 20
-    private var pending: [String: [String]] = [:]
+    /// A path and when kaju received it, so a lookup that ends after Clear cannot bring it back.
+    public struct Item: Equatable { public var path: String; public var at: Double }
+    private var pending: [String: [Item]] = [:]
 
     public init() {}
 
     /// Queue a path. Returns true if this tty had nothing pending, so a lookup must be started.
-    public mutating func add(_ path: String, tty: String) -> Bool {
+    public mutating func add(_ path: String, tty: String, at time: Double = Date().timeIntervalSince1970) -> Bool {
         var list = pending[tty] ?? []
         let first = list.isEmpty
-        if !list.contains(path) {
-            list.append(path)
-            if list.count > Self.capPerTTY { list.removeFirst(list.count - Self.capPerTTY) }
-        }
+        // A repeated path moves to the end, so the last edit is added last and shows first.
+        list.removeAll { $0.path == path }
+        list.append(Item(path: path, at: time))
+        if list.count > Self.capPerTTY { list.removeFirst(list.count - Self.capPerTTY) }
         pending[tty] = list
         return first
     }
 
     /// Everything pending for a tty, oldest first, and forget it.
-    public mutating func take(tty: String) -> [String] {
+    public mutating func take(tty: String) -> [Item] {
         pending.removeValue(forKey: tty) ?? []
     }
 }
@@ -142,6 +149,7 @@ public struct ResolveCache {
         guard let path else {
             if hits.removeValue(forKey: key) != nil { order.removeAll { $0 == key } }
             misses[key] = now
+            if misses.count > Self.cap { misses = misses.filter { now - $0.value < Self.missSeconds } }
             return
         }
         misses.removeValue(forKey: key)
@@ -149,7 +157,6 @@ public struct ResolveCache {
             order.append(key)
             if order.count > Self.cap { hits.removeValue(forKey: order.removeFirst()) }
         }
-        if misses.count > Self.cap { misses = misses.filter { now - $0.value < Self.missSeconds } }
     }
 }
 

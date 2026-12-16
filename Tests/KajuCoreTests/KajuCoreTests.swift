@@ -168,6 +168,16 @@ import Testing
         let p = Tmux.parsePane("%3\t/dev/ttys009\twork:1.0\t1\t✳ Claude Code")
         #expect(p == Tmux.Pane(id: "%3", tty: "/dev/ttys009", address: "work:1.0", windowActive: true, title: "✳ Claude Code"))
         #expect(Tmux.parsePane("garbage") == nil)
+        let a = Tmux.parsePane("%3\t/dev/ttys009\twork:0.0\t1\t/tmp/tmux-501/default\tt")
+        let b = Tmux.parsePane("%3\t/dev/ttys010\twork:0.0\t1\t/tmp/tmux-501/other\tt")
+        #expect(a?.server == "/tmp/tmux-501/default" && a?.title == "t" && a?.key != b?.key)
+        // The right pane of two side by side, 100 x 50 cells over 1000 x 500 points.
+        let right = Tmux.parseLayout("50 0 50 50 100 50")!
+        #expect(Tmux.area(of: right, in: CGRect(x: 0, y: 0, width: 1000, height: 500)) == CGRect(x: 500, y: 0, width: 500, height: 500))
+        let bottom = Tmux.parseLayout("0 26 100 24 100 50")!
+        #expect(Tmux.area(of: bottom, in: CGRect(x: 0, y: 0, width: 1000, height: 500)) == CGRect(x: 0, y: 0, width: 1000, height: 240))
+        let whole = Tmux.parseLayout("0 0 100 50 100 50")!
+        #expect(Tmux.area(of: whole, in: CGRect(x: 1, y: 2, width: 3, height: 4)) == CGRect(x: 1, y: 2, width: 3, height: 4))
     }
 
     @Test func findsClientOnHostTTYOnly() {

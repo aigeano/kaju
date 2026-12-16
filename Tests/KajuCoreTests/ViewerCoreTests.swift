@@ -291,6 +291,8 @@ import Testing
         #expect(WorkingDirectory.foregroundLeader(psOutput: "  101   205\n") == nil)
         #expect(WorkingDirectory.cwd(lsofOutput: "p205\nfcwd\nn/Users/me/p\n") == "/Users/me/p")
         #expect(WorkingDirectory.cwd(lsofOutput: "p205\n") == nil)
+        // lsof without a UTF-8 locale escapes the bytes of non-ASCII names.
+        #expect(WorkingDirectory.cwd(lsofOutput: "p205\nfcwd\nn/Users/me/caf\\xc3\\xa9\n") == "/Users/me/café")
     }
 
     @Test func usesTheInjectedShell() {

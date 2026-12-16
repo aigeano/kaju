@@ -10,6 +10,8 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
     private var open = Set<Int>()
     private var editingIndex: Int?
     private var editor: NSTextField?
+    /// The editor's unsaved text and selection, carried over when the panel is rebuilt.
+    private var draft: (index: Int, text: String, selection: NSRange)?
     private var editorHeight: NSLayoutConstraint?
     private var discardArmed = false
     private let host: NSRect
@@ -116,6 +118,14 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
     }
 
     private func renderPanel() {
+        // Rebuilding replaces the editor; keep what is typed in it (line updates can arrive meanwhile).
+        if let e = editor, let i = editingIndex {
+            let end = NSRange(location: (e.stringValue as NSString).length, length: 0)
+            draft = (i, e.stringValue, e.currentEditor()?.selectedRange ?? end)
+        } else {
+            draft = nil
+        }
+        editor = nil
         let w = panelWidth
         let root = NSView(frame: NSRect(x: 0, y: 0, width: w, height: 200))
         root.wantsLayer = true
@@ -208,9 +218,12 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
         placing = false
         if let e = editor {
             panel.makeFirstResponder(e)
-            let end = (e.stringValue as NSString).length
-            e.currentEditor()?.selectedRange = NSRange(location: end, length: 0)
+            let length = (e.stringValue as NSString).length
+            var range = NSRange(location: length, length: 0)
+            if let d = draft, d.index == editingIndex, NSMaxRange(d.selection) <= length { range = d.selection }
+            e.currentEditor()?.selectedRange = range
         }
+        draft = nil
     }
 
     private func card(_ item: Annotation, index: Int) -> NSView {
@@ -256,7 +269,7 @@ final class ReviewPanel: NSObject, NSTextFieldDelegate, NSGestureRecognizerDeleg
             rows.append(makeLabel("# " + item.tag, Theme.mono(11, .semibold), Theme.ginger, lines: 1))
         }
         if editing {
-            let e = NSTextField(string: item.comment)
+            let e = NSTextField(string: draft.flatMap { $0.index == index ? $0.text : nil } ?? item.comment)
             e.font = Theme.mono(12)
             e.textColor = Theme.text
             e.backgroundColor = Theme.field

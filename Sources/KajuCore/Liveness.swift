@@ -57,7 +57,27 @@ public enum WorkingDirectory {
 
     /// The directory in `lsof -a -d cwd -p <pid> -Fn` output.
     public static func cwd(lsofOutput: String) -> String? {
-        lsofOutput.split(separator: "\n").first { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
+        lsofOutput.split(separator: "\n").first { $0.hasPrefix("n/") }.map { unescape(String($0.dropFirst())) }
+    }
+
+    /// lsof writes bytes it cannot print in the current locale as `\xHH` (kaju runs without one,
+    /// so a folder named "café" arrives as "caf\xc3\xa9"). Turn them back into the path's bytes.
+    static func unescape(_ s: String) -> String {
+        guard s.contains("\\x") else { return s }
+        var bytes: [UInt8] = []
+        let u = Array(s.utf8)
+        var i = 0
+        while i < u.count {
+            if u[i] == UInt8(ascii: "\\"), i + 3 < u.count, u[i + 1] == UInt8(ascii: "x"),
+               let b = UInt8(String(decoding: u[(i + 2)...(i + 3)], as: UTF8.self), radix: 16) {
+                bytes.append(b)
+                i += 4
+            } else {
+                bytes.append(u[i])
+                i += 1
+            }
+        }
+        return String(bytes: bytes, encoding: .utf8) ?? s
     }
 
     /// The working directory of the foreground process on a tty, or nil.

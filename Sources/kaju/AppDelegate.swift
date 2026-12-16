@@ -165,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func registerHotkey() {
+        hotkey.unregisterAll()
         hotkeyOK = Hotkey(config.hotkey).map { hotkey.register($0, id: 1) { [weak self] in self?.trigger() } } ?? false
         openHotkeyOK = Hotkey(config.openHotkey).map { hotkey.register($0, id: 2) { [weak self] in self?.triggerOpen() } } ?? false
     }
@@ -226,6 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleWatch() {
         config.watchScreen.toggle()
+        watcher.invalidate()
         config.save()
         Log.info("screen watching \(config.watchScreen ? "on" : "off")")
     }
@@ -438,8 +440,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         switch r.action {
         case .send:
-            let stale = isStale(a, in: s)
-            deliver({ cwd in Message.single(a, cwd: cwd, stale: stale) }, needsCwd: a.file != nil, to: s, keepOnFailure: nil)
+            let changed = s.panel?.changed.contains(a.id) == true
+            deliver({ cwd in Message.single(a, cwd: cwd, stale: Self.isStale(a, changed: changed)) }, needsCwd: a.file != nil, to: s, keepOnFailure: nil)
         case .add:
             ensurePanel(s, items: []) { [weak self, weak s] in
                 guard let self, let s else { return }
@@ -448,8 +450,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         case .addAndSend:
             if s.panel == nil {  // no review yet: behaves like a plain send
-                let stale = isStale(a, in: s)
-                deliver({ cwd in Message.single(a, cwd: cwd, stale: stale) }, needsCwd: a.file != nil, to: s, keepOnFailure: nil)
+                deliver({ cwd in Message.single(a, cwd: cwd, stale: Self.isStale(a, changed: false)) }, needsCwd: a.file != nil, to: s, keepOnFailure: nil)
             } else {
                 if !a.comment.isEmpty { s.panel?.add(a) }
                 sendReview(s)
@@ -510,8 +511,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let items = p.items
         let sent = Set(items.map(\.id))
         p.setSending(true)
-        let stale = Set(items.filter { isStale($0, in: s) }.map(\.id))
-        deliver({ cwd in Message.review(items, cwd: cwd, stale: { stale.contains($0.id) }) }, needsCwd: items.contains { $0.file != nil }, to: s) { [weak self, weak s] ok in
+        let changed = p.changed
+        deliver({ cwd in Message.review(items, cwd: cwd, stale: { Self.isStale($0, changed: changed.contains($0.id)) }) }, needsCwd: items.contains { $0.file != nil }, to: s) { [weak self, weak s] ok in
             guard let self, let s, let p = s.panel else { return }
             p.setSending(false)
             guard ok else { return }  // on failure the review stays open
@@ -625,12 +626,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.openInput(adapter: s.adapter, target: s.target, quote: sel.text, anchor: sel.anchor, doc: doc)
         }
         v.onHighlightClick = { [weak s] id in s?.panel?.reveal(id) }
-        v.onRendered = { [weak s] v, results in
+        v.onRendered = { [weak s] _, results, mtime in
             guard let s, let p = s.panel else { return }
             var found: [UUID: (LineRange, Double?)] = [:]
             var gone = p.changed
             for r in results {
-                if r.found, let l = r.lines { found[r.id] = (l, v.mtime); gone.remove(r.id) } else { gone.insert(r.id) }
+                if r.found, let l = r.lines { found[r.id] = (l, mtime); gone.remove(r.id) } else { gone.insert(r.id) }
             }
             p.changed = gone
             p.updateLines(found)
@@ -748,19 +749,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func finishTrack(_ tty: String, _ pane: (TerminalAdapter, Target)?) {
-        let paths = trackQueue.take(tty: tty)
+        let items = trackQueue.take(tty: tty)
         guard let (a, t) = pane else { Log.info("kaju track: no Claude Code pane found for the caller"); return }
-        addDocs(paths, .edited, adapter: a, target: t, cwd: nil)
+        addDocs(items.map(\.path), .edited, adapter: a, target: t, cwd: nil, at: items.map(\.at))
     }
 
     /// Add resolved document paths to a pane's tray.
-    private func addDocs(_ paths: [String], _ source: DocList.Source, adapter: TerminalAdapter, target: Target, cwd: String?) {
+    /// `at`: when each path was received (edits from the hook); now when nil.
+    private func addDocs(_ paths: [String], _ source: DocList.Source, adapter: TerminalAdapter, target: Target, cwd: String?,
+                         at times: [Double]? = nil) {
         let s = sessions[target.key] ?? session(for: adapter, target)
         let wasEmpty = s.docs.items.isEmpty
         if let cwd { s.cwd = cwd }
         var changed = false
         let now = Date().timeIntervalSince1970
-        for p in paths where s.docs.add(p, source, at: now) { changed = true }
+        for (i, p) in paths.enumerated() where s.docs.add(p, source, at: times?[i] ?? now) { changed = true }
         guard changed else { return }
         if wasEmpty {
             s.claudeSeenAt = Date()
@@ -850,7 +853,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let s = v.sessionKey.flatMap { sessions[$0] }
         work.async { [self] in
             let path = NoteResolver.shared.open(target, from: file)
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak v] in
+                // The viewer was closed, or another document replaced it in its pane: drop the result.
+                guard let v, self.viewers.contains(where: { $0 === v }), s.map({ $0.docked === v }) ?? true else { return }
                 guard let path else { self.alert("Note not found", "kaju could not find “\(target)” in this vault."); return }
                 self.openViewer(path, line: nil, heading: heading.isEmpty ? nil : heading, bind: s.map { ($0.adapter, $0.target) })
             }
@@ -877,9 +882,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Lines of a document comment may have moved: its text was not found again, or the
     /// file changed after its lines were last confirmed.
-    private func isStale(_ a: Annotation, in s: PaneSession) -> Bool {
+    /// Whether a comment's line label may be out of date. Called while the message is built,
+    /// so a file changed after Send is still caught; `changed` is the review panel's mark.
+    private static func isStale(_ a: Annotation, changed: Bool) -> Bool {
         guard let file = a.file else { return false }
-        if s.panel?.changed.contains(a.id) == true { return true }
+        if changed { return true }
         let now = (try? FileManager.default.attributesOfItem(atPath: file)[.modificationDate] as? Date)?.timeIntervalSince1970
         return now != a.confirmedAt
     }
@@ -934,8 +941,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let group = DispatchGroup()
         // While a viewer is in front, show only its own pane's input and panel.
         let key = NSApp.keyWindow
-        let viewer = viewers.first { $0.window === key } ?? (key is InputPanel || key is TrayPanel ? lastViewer : nil)
-        let viewerKey: String?? = front == me ? viewer.map { $0.sessionKey } : nil
+        // A key input or review panel belongs to its own pane: a terminal comment in pane B while
+        // viewer A was last key must keep B shown, not A.
+        let owner = sessions.values.first { $0.input?.panel === key || $0.panel?.panel === key }
+        let viewerKey: String??
+        if front != me {
+            viewerKey = nil
+        } else if let v = viewers.first(where: { $0.window === key }) {
+            viewerKey = .some(v.sessionKey)
+        } else if key is InputPanel || key is TrayPanel, let v = lastViewer {
+            viewerKey = .some(owner?.target.key ?? v.sessionKey)
+        } else {
+            viewerKey = nil
+        }
         for s in sessions.values {
             var appShown = front == s.target.pid || front == me
             if let vk = viewerKey {

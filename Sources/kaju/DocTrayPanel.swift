@@ -140,7 +140,7 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
         var x = area.maxX + off.x - size.width
         var y = area.maxY + off.y - size.height
         // Anywhere on the pane's screen, so it can be moved off the pane (over another split, say).
-        let screen = NSScreen.screens.first { $0.frame.intersects(area) }?.visibleFrame ?? area
+        let screen = NSScreen.mostOf(area)?.visibleFrame ?? area
         x = min(max(x, screen.minX), screen.maxX - size.width)
         y = min(max(y, screen.minY), screen.maxY - size.height)
         let f = NSRect(x: x, y: y, width: size.width, height: size.height)
@@ -148,8 +148,12 @@ final class DocTrayPanel: NSPanel, PaneOverlay {
     }
 
     private func resize(toLeftEdge x: CGFloat) {
-        let w = min(Self.maxWidth, max(Self.minWidth, (frame.maxX - x).rounded()))
-        guard w != Self.width else { return }
+        var w = min(Self.maxWidth, max(Self.minWidth, (frame.maxX - x).rounded()))
+        // The right edge stays put, so the left edge must stay on the tray's screen.
+        if let screen = (area.flatMap { NSScreen.mostOf($0) } ?? self.screen)?.visibleFrame {
+            w = max(Self.minWidth, min(w, frame.maxX - screen.minX))
+        }
+        guard w != frame.width else { return }   // this tray's width: another tray may have saved this one
         Self.width = w
         setFrame(NSRect(x: frame.maxX - w, y: frame.minY, width: w, height: frame.height), display: true)
     }

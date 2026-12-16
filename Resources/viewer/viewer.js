@@ -148,9 +148,18 @@
     return b && doc().contains(b) ? b : null;
   };
 
+  // The block at the top of the view. Containers (lists, quotes) come before their children,
+  // so take the innermost block crossing the top edge, or the next one inside it.
   function topLine() {
-    for (const el of blocks()) if (el.getBoundingClientRect().bottom > 0) return +el.dataset.line;
-    return null;
+    let pick = null;
+    for (const el of blocks()) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom <= 0) continue;
+      if (r.top <= 0) { pick = el; continue; }
+      if (!pick || pick.contains(el)) pick = el;
+      break;
+    }
+    return pick ? +pick.dataset.line : null;
   }
   function scrollToLine(n) {
     let best = null;

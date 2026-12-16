@@ -145,12 +145,7 @@ final class DockedViewerPanel: NSPanel, NSWindowDelegate, PaneOverlay {
 
     private func place() {
         guard let area else { return }
-        // The screen showing most of the pane.
-        let screen = NSScreen.screens.max { a, b in
-            let x = a.frame.intersection(area), y = b.frame.intersection(area)
-            return (x.isNull ? 0 : x.width * x.height) < (y.isNull ? 0 : y.width * y.height)
-        }?.visibleFrame
-        let f = DockLayout.frame(area: area, fraction: Self.fraction, screen: screen)
+        let f = DockLayout.frame(area: area, fraction: Self.fraction, screen: NSScreen.mostOf(area)?.visibleFrame)
         placed = f.width > 0 && f.height > 0
         if placed, f != frame { setFrame(f, display: true) }
         if !placed { applyVisibility() }
@@ -161,8 +156,11 @@ final class DockedViewerPanel: NSPanel, NSWindowDelegate, PaneOverlay {
     }
 
     private func dragEdge(toScreenX x: CGFloat) {
-        guard let area, area.width > 0 else { return }
-        Self.fraction = Double((area.maxX - x) / area.width)
+        guard var a = area else { return }
+        // The same bounds place() uses: the part of the pane on its screen.
+        if let screen = NSScreen.mostOf(a)?.visibleFrame { a = a.intersection(screen) }
+        guard !a.isNull, a.width > 0 else { return }
+        Self.fraction = Double((a.maxX - x) / a.width)
         place()
     }
 
@@ -326,6 +324,16 @@ final class DockFollower {
         for p in overlays() where p.onScreen != on {
             p.onScreen = on
             p.applyVisibility()
+        }
+    }
+}
+
+extension NSScreen {
+    /// The screen showing most of a rectangle.
+    static func mostOf(_ r: NSRect) -> NSScreen? {
+        screens.max { a, b in
+            let x = a.frame.intersection(r), y = b.frame.intersection(r)
+            return (x.isNull ? 0 : x.width * x.height) < (y.isNull ? 0 : y.width * y.height)
         }
     }
 }

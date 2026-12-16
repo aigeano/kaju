@@ -24,6 +24,13 @@ final class HotkeyManager {
         }, 1, &spec, me, &handlerRef)
     }
 
+    /// Release every hotkey, so new ones can take any combination (two shortcuts swapped
+    /// on reload would otherwise collide with each other's old binding).
+    func unregisterAll() {
+        refs.values.forEach { UnregisterEventHotKey($0) }
+        refs.removeAll()
+    }
+
     /// Register a hotkey under `id`, replacing any earlier one with that id;
     /// returns false if it is invalid or held by another app.
     func register(_ hotkey: Hotkey, id: UInt32, action: @escaping () -> Void) -> Bool {

@@ -36,6 +36,7 @@ final class ViewerController: NSObject, WKNavigationDelegate {
     private var scroll: (line: Int?, heading: String?)
     private var stamp: (Date?, Int?) = (nil, nil)
     private var watcher: DispatchSourceFileSystemObject?
+    private var fileWatcher: DispatchSourceFileSystemObject?
     private var pendingReload: DispatchWorkItem?
     /// Counts renders, so a slow read that finishes after a newer one is dropped.
     private var generation = 0
@@ -45,7 +46,8 @@ final class ViewerController: NSObject, WKNavigationDelegate {
     var onSelection: ((ViewerController, DocSelection) -> Void)?
     var onNote: ((ViewerController, String, String) -> Void)?
     var onHighlightClick: ((UUID) -> Void)?
-    var onRendered: ((ViewerController, [HighlightResult]) -> Void)?
+    /// Highlight results, with the modification time of the file they were found in.
+    var onRendered: ((ViewerController, [HighlightResult], Double?) -> Void)?
     var onClosed: ((ViewerController) -> Void)?
     var onKey: ((ViewerController) -> Void)?
     /// The comments to highlight: those of the bound pane's review on this file.
@@ -134,8 +136,9 @@ final class ViewerController: NSObject, WKNavigationDelegate {
     /// Re-apply highlights after the review changed.
     func refreshHighlights() {
         guard ready else { return }
+        let mtime = self.mtime   // the page shows the last rendered file; scripts run in order
         web.callAsyncJavaScript("return kajuHighlights(list)", arguments: ["list": highlightList()], in: nil, in: .page) { [weak self] r in
-            self?.reportRender(r)
+            self?.reportRender(r, mtime: mtime)
         }
     }
 
@@ -162,7 +165,6 @@ final class ViewerController: NSObject, WKNavigationDelegate {
     private func render(keepScroll: Bool) {
         guard ready else { return }
         let path = file
-        let list = highlightList()
         generation += 1
         let gen = generation
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -181,21 +183,23 @@ final class ViewerController: NSObject, WKNavigationDelegate {
                     return
                 }
                 self.stamp = (date, size)
-                self.mtime = date?.timeIntervalSince1970
-                var opts: [String: Any] = ["resolvable": resolvable, "highlights": list, "keepScroll": keepScroll]
+                let mtime = date?.timeIntervalSince1970
+                self.mtime = mtime
+                // The list is read now, not before the file read, so a review change made meanwhile is kept.
+                var opts: [String: Any] = ["resolvable": resolvable, "highlights": self.highlightList(), "keepScroll": keepScroll]
                 if !keepScroll {
                     if let h = self.scroll.heading { opts["heading"] = h }
                     if let l = self.scroll.line { opts["line"] = l }
                 }
                 self.web.callAsyncJavaScript("kajuBanner(''); return kajuRender(source, opts)",
                                              arguments: ["source": text, "opts": opts], in: nil, in: .page) { [weak self] r in
-                    self?.reportRender(r)
+                    self?.reportRender(r, mtime: mtime)
                 }
             }
         }
     }
 
-    private func reportRender(_ r: Result<Any, Error>) {
+    private func reportRender(_ r: Result<Any, Error>, mtime: Double?) {
         guard case .success(let v) = r, let rows = v as? [[String: Any]] else { return }
         let results: [HighlightResult] = rows.compactMap { d in
             guard let s = d["id"] as? String, let id = UUID(uuidString: s) else { return nil }
@@ -203,7 +207,7 @@ final class ViewerController: NSObject, WKNavigationDelegate {
             let first = (d["first"] as? NSNumber)?.intValue ?? 0, last = (d["last"] as? NSNumber)?.intValue ?? 0
             return HighlightResult(id: id, found: found, lines: found && first > 0 ? LineRange(first, max(first, last)) : nil)
         }
-        onRendered?(self, results)
+        onRendered?(self, results, mtime)
     }
 
     // MARK: messages from the page
@@ -259,12 +263,33 @@ final class ViewerController: NSObject, WKNavigationDelegate {
         src.setCancelHandler { Darwin.close(fd) }
         src.resume()
         watcher = src
+        watchFile()
+    }
+
+    /// Also watch the file, since an editor that writes in place changes nothing in the folder.
+    /// Attached again when the file is replaced, moved or deleted.
+    private func watchFile() {
+        fileWatcher?.cancel()
+        fileWatcher = nil
+        let fd = Darwin.open(file, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend, .rename, .delete],
+                                                            queue: .main)
+        src.setEventHandler { [weak self, weak src] in
+            guard let self else { return }
+            if let e = src?.data, !e.intersection([.rename, .delete]).isEmpty { self.watchFile() }
+            self.fileMayHaveChanged()
+        }
+        src.setCancelHandler { Darwin.close(fd) }
+        src.resume()
+        fileWatcher = src
     }
 
     private func fileMayHaveChanged() {
         pendingReload?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
+            if self.fileWatcher == nil { self.watchFile() }   // the file came back after a replace
             let attrs = try? FileManager.default.attributesOfItem(atPath: self.file)
             let now = (attrs?[.modificationDate] as? Date, (attrs?[.size] as? NSNumber)?.intValue)
             if now.0 != self.stamp.0 || now.1 != self.stamp.1 { self.render(keepScroll: true) }
@@ -280,6 +305,8 @@ final class ViewerController: NSObject, WKNavigationDelegate {
     func closed() {
         watcher?.cancel()
         watcher = nil
+        fileWatcher?.cancel()
+        fileWatcher = nil
         pendingReload?.cancel()
         web.configuration.userContentController.removeScriptMessageHandler(forName: "kaju")
         onClosed?(self)

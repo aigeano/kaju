@@ -26,7 +26,7 @@ final class TmuxAdapter: TerminalAdapter {
               let pane = tmux.activePane(client: client) else { return nil }
         let adapter = TmuxAdapter(host: host, hostTarget: hostTarget, tmux: tmux)
         var t = hostTarget
-        t.key = "tmux:\(pane.address)"
+        t.key = pane.key
         t.label = "tmux \(pane.address)"
         t.tty = pane.tty
         t.ref["tmuxPane"] = pane.id
@@ -38,7 +38,7 @@ final class TmuxAdapter: TerminalAdapter {
     static func wrap(_ host: TerminalAdapter, _ hostTarget: Target, tmux: Tmux, paneID: String, client: String) -> (TmuxAdapter, Target)? {
         guard let pane = tmux.pane(id: paneID) else { return nil }
         var t = hostTarget
-        t.key = "tmux:\(pane.address)"
+        t.key = pane.key
         t.label = "tmux \(pane.address)"
         t.tty = pane.tty
         t.ref["tmuxPane"] = pane.id
@@ -54,7 +54,12 @@ final class TmuxAdapter: TerminalAdapter {
     }
 
     func windowFrame(_ t: Target) -> NSRect? { host.windowFrame(hostTarget) }
-    func contentArea(_ t: Target) -> NSRect? { host.contentArea(hostTarget) }
+    /// The tmux pane's part of the host's content area, so overlays dock on that pane alone.
+    func contentArea(_ t: Target) -> NSRect? {
+        guard let area = host.contentArea(hostTarget) else { return nil }
+        guard let id = t.ref["tmuxPane"], let l = tmux.layout(paneID: id) else { return area }
+        return Tmux.area(of: l, in: area)
+    }
 
     /// Host tab selected AND the pane's tmux window is the active one.
     func isTabSelected(_ t: Target) -> Bool {
