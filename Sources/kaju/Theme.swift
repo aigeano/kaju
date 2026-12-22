@@ -7,6 +7,7 @@ enum Theme {
     static let ginger = NSColor(srgbRed: 0.929, green: 0.549, blue: 0.220, alpha: 1)   // #ED8C38
     static let cream = NSColor(srgbRed: 0.980, green: 0.800, blue: 0.580, alpha: 1)    // #FACC94
     static let background = NSColor(srgbRed: 0.110, green: 0.098, blue: 0.090, alpha: 0.97)
+    static let viewerBackground = NSColor(srgbRed: 0.110, green: 0.098, blue: 0.090, alpha: 1)
     static let card = NSColor(srgbRed: 0.172, green: 0.153, blue: 0.137, alpha: 1)
     static let field = NSColor(srgbRed: 0.125, green: 0.114, blue: 0.106, alpha: 1)
     static let dim = NSColor(white: 0.55, alpha: 1)

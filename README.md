@@ -50,6 +50,71 @@ In the review panel: click a card to show it in full, **✎** or double-click to
 
 The input stays open until you finish or clear it. Clicking back into the terminal leaves it in place. It shows only on its own tab (where the terminal allows it) and hides while another app is in front.
 
+### Markdown files
+
+kaju can show a markdown file Claude Code wrote, so you can read it rendered and comment on parts of it.
+
+- **Pick it from the tray.** kaju watches the front Claude Code pane for markdown paths and lists the documents of that session in a small tray at the top right of the pane. Click one to open it. This is on by default: it reads the visible text of panes where Claude Code is in front, every 2 seconds in iTerm2 and tmux and every 3 seconds in Terminal.app. Turn it off with **Watch terminal for documents** in kaju's menu. Files Claude Code writes or edits can also be added by a hook, see [Adding edited files to the tray](#adding-edited-files-to-the-tray).
+- **Select a path and press ⌃⌥O.** Select a `.md` path in Claude Code's output and press ⌃⌥O. Relative paths are found from Claude Code's folder, then from its git repository. A `:12` after the path scrolls to line 12.
+- **Ask Claude Code to open it.** Claude Code can run `kaju open <file.md> [--line N]` itself. See [Letting Claude Code open files](#letting-claude-code-open-files).
+
+The viewer renders headings, lists, tables, code, task lists, Obsidian callouts (`> [!note]`) and `[[links]]` to other notes in the same vault. Images show as their alt text. The file reloads when it changes.
+
+Select text in the viewer and press ⌃⌥K to comment on it. The comment names the file and lines, for example `docs/plan.md lines 12-14`. Comments in a review are highlighted in the viewer; click a highlight to find its card. If the file changes and kaju can no longer find the quoted text, the card says so and the message tells Claude Code the lines may have moved.
+
+The viewer opens over the right half of its pane, below the tab bar, and moves with the window. Typing still goes to Claude Code. Drag its left edge to change the width, ⤢ for full width, **Docs** to switch to another document of the pane, and Esc or × to close it. Opening another document replaces the one shown.
+
+The tray lists up to 20 documents, newest first, marked **edited** (from the hook) or **mentioned** (seen on screen). Drag it by its title to move it; − collapses it. × on a row removes a document until Claude Code next edits it. The list is cleared 30 seconds after Claude Code leaves the pane.
+
+A viewer is linked to the pane it was opened from. If kaju cannot tell which pane that is (for example, `kaju open` run outside a terminal kaju supports, or tmux with several clients attached), the viewer opens for reading only.
+
+### Letting Claude Code open files
+
+Homebrew puts `kaju` on your `PATH`. With `make install`, add a link in a folder on your `PATH`, for example:
+
+```sh
+sudo ln -s ~/Applications/kaju.app/Contents/MacOS/kaju /usr/local/bin/kaju
+```
+
+Tell Claude Code when to use it, for example with this line in `CLAUDE.md`:
+
+```
+When you write or change a document I should review, run `kaju open <path>`.
+```
+
+Or as a slash command in `.claude/commands/review-doc.md`:
+
+```
+Run `kaju open $ARGUMENTS` so I can review the file in kaju.
+```
+
+`kaju open` talks to kaju over a local socket. If Claude Code's sandbox is on, allow that socket, and allow the command so Claude Code does not ask each time. In `~/.claude/settings.json`:
+
+```json
+{
+  "permissions": { "allow": ["Bash(kaju open:*)"] },
+  "sandbox": { "network": { "allowUnixSockets": ["~/Library/Application Support/kaju/kaju.sock"] } }
+}
+```
+
+Write the path exactly like this: Claude Code expands the `~`, and the space needs no escaping inside the JSON string.
+
+### Adding edited files to the tray
+
+A Claude Code hook adds every markdown file Claude Code writes or edits to the pane's tray, including files that never show on screen. In `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      { "matcher": "Write|Edit", "hooks": [ { "type": "command", "command": "kaju track", "timeout": 5 } ] }
+    ]
+  }
+}
+```
+
+If you already have a `PostToolUse` list, add this entry to it rather than replacing it. Hooks run outside Claude Code's sandbox, so `kaju track` needs no sandbox setting. It prints nothing, always succeeds, and gives up after a second, so it never holds up Claude Code. Files written through shell commands do not reach the hook; the screen watcher may still find them.
+
 ## Terminal support
 
 Your shell does not matter. Your terminal does, because terminals differ in what they let other apps see and do.
@@ -115,10 +180,12 @@ kaju's menu-bar menu has **Open config file**, which opens `~/Library/Applicatio
 ```json
 {
   "hotkey": "ctrl+opt+k",
+  "openHotkey": "ctrl+opt+o",
   "tags": ["fix", "question", "nit"],
   "tmuxPath": null,
   "tmuxSocket": null,
-  "clipboardWindowSeconds": 30
+  "clipboardWindowSeconds": 30,
+  "watchScreen": true
 }
 ```
 
@@ -126,7 +193,7 @@ Choose **Reload config** after editing. If the hotkey is taken by another app, t
 
 ## Privacy
 
-kaju makes no network connections. It reads the clipboard to see your selection, never quotes items that password managers mark as concealed, and, in terminals other than iTerm2, Terminal.app and tmux, only uses clipboard changes made while a terminal was in front. Comments are stored on your Mac only while a review is open. The log at `~/Library/Logs/kaju.log` records events, never comment text.
+kaju makes no network connections. The markdown viewer cannot load anything from the network either: it blocks every request outside kaju's own viewer files, shows images as text, and opens web links in your browser only when you click them. It reads the clipboard to see your selection, never quotes items that password managers mark as concealed, and, in terminals other than iTerm2, Terminal.app and tmux, only uses clipboard changes made while a terminal was in front. While **Watch terminal for documents** is on, kaju reads the visible text of the front pane where Claude Code is in front, looking for markdown paths. It keeps only paths that are real markdown files, in memory, never logs or stores the text, and never reads panes where Claude Code is not running. Comments are stored on your Mac only while a review is open. The log at `~/Library/Logs/kaju.log` records events, never comment text.
 
 ## Licence
 

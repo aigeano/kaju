@@ -62,6 +62,15 @@ protocol TerminalAdapter: AnyObject {
     /// Bring the target's window and tab to the front.
     func activate(_ t: Target)
     func deliver(_ text: String, to t: Target, mode: DeliveryMode) -> DeliveryResult
+    /// The pane's content area (no title bar or tabs), for a docked viewer. Off the main thread.
+    func contentArea(_ t: Target) -> NSRect?
+}
+
+extension TerminalAdapter {
+    /// Default: the window less a standard title bar.
+    func contentArea(_ t: Target) -> NSRect? {
+        windowFrame(t).map { NSRect(x: $0.minX, y: $0.minY, width: $0.width, height: max(0, $0.height - 28)) }
+    }
 }
 
 /// macOS helpers shared by adapters.
@@ -88,6 +97,25 @@ enum System {
                   let b = w[kCGWindowBounds as String] as? [String: CGFloat],
                   let r = CGRect(dictionaryRepresentation: b as CFDictionary) else { continue }
             return (id, cocoaRect(fromTopLeft: r))
+        }
+        return nil
+    }
+
+    /// A window's frame and whether it is on screen (not minimised or on another Space); nil if gone.
+    static func windowState(_ id: CGWindowID) -> (frame: NSRect, onScreen: Bool)? {
+        let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]] ?? []
+        guard let w = list.first, let b = w[kCGWindowBounds as String] as? [String: CGFloat],
+              let r = CGRect(dictionaryRepresentation: b as CFDictionary) else { return nil }
+        return (cocoaRect(fromTopLeft: r), w[kCGWindowIsOnscreen as String] as? Bool ?? false)
+    }
+
+    /// The front-most on-screen window of `pid` that contains `point` (Cocoa coordinates).
+    static func window(of pid: pid_t, containing point: NSPoint) -> CGWindowID? {
+        for w in windows() where (w[kCGWindowOwnerPID as String] as? pid_t) == pid {
+            guard let id = w[kCGWindowNumber as String] as? CGWindowID,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat],
+                  let r = CGRect(dictionaryRepresentation: b as CFDictionary) else { continue }
+            if cocoaRect(fromTopLeft: r).contains(point) { return id }
         }
         return nil
     }
