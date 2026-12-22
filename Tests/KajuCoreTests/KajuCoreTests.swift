@@ -258,3 +258,71 @@ import Testing
         #expect(Hotkey("cmd+shift+-")?.keyCode == 27)
     }
 }
+
+@Suite struct CmuxTests {
+    static let tree = """
+    {"active": {"surface_ref": "surface:3", "surface_type": "terminal"},
+     "windows": [{"ref": "window:1", "visible": true, "workspaces": [
+       {"ref": "workspace:1", "title": "api", "selected": true, "panes": [
+         {"ref": "pane:1", "surfaces": [
+           {"ref": "surface:2", "type": "terminal", "tty": "ttys002", "title": "zsh", "selected_in_pane": false},
+           {"ref": "surface:3", "type": "terminal", "tty": "ttys003", "title": "Claude Code", "selected_in_pane": true},
+           {"ref": "surface:4", "type": "browser", "tty": null, "title": "docs", "selected_in_pane": false}]}]},
+       {"ref": "workspace:2", "title": "web", "selected": false, "panes": [
+         {"ref": "pane:2", "surfaces": [
+           {"ref": "surface:5", "type": "terminal", "tty": "ttys005", "title": "", "selected_in_pane": true}]}]}]}]}
+    """
+
+    @Test func parsesTreeAndActiveSurface() throws {
+        let snap = try #require(Cmux.parseTree(Self.tree))
+        #expect(snap.surfaces.count == 3)  // the browser surface is skipped
+        #expect(snap.active == Cmux.Surface(ref: "surface:3", tty: "ttys003", title: "Claude Code",
+                                            workspaceRef: "workspace:1", workspaceTitle: "api",
+                                            paneRef: "pane:1", windowRef: "window:1", shown: true))
+        #expect(snap.surfaces["surface:2"]?.shown == false)  // not selected in its pane
+        #expect(snap.surfaces["surface:5"]?.shown == false)  // workspace not selected
+        #expect(Cmux.parseTree("not json") == nil)
+    }
+
+    @Test func browserFocusHasNoActiveTerminal() throws {
+        let json = Self.tree.replacingOccurrences(of: #""surface_ref": "surface:3", "surface_type": "terminal""#,
+                                                  with: #""surface_ref": "surface:4", "surface_type": "browser""#)
+        #expect(try #require(Cmux.parseTree(json)).active == nil)
+    }
+
+    @Test func pastesFromStdinThenPressesEnter() {
+        var calls: [[String]] = []
+        var input: String?
+        let fake = Shell { _, args, inp in
+            calls.append(args)
+            if inp != nil { input = inp }
+            return (0, "")
+        }
+        let c = Cmux(path: "/fake/cmux", shell: fake)
+        #expect(c.paste("> q\n\nc", surface: "surface:3"))
+        #expect(c.pressEnter(surface: "surface:3"))
+        #expect(input == "> q\n\nc")
+        #expect(calls == [["paste", "--surface", "surface:3", "-"], ["send-key", "--surface", "surface:3", "enter"]])
+    }
+
+    @Test func locatesCLIInsideRunningApp() {
+        let app = URL(fileURLWithPath: "/Somewhere/cmux.app")
+        #expect(Cmux.locate(appURL: app, fileExists: { $0 == "/Somewhere/cmux.app/Contents/Resources/bin/cmux" })
+                == "/Somewhere/cmux.app/Contents/Resources/bin/cmux")
+        #expect(Cmux.locate(appURL: app, fileExists: { _ in false }) == nil)
+        #expect(Cmux.locate(appURL: nil, fileExists: { _ in true }) == nil)
+    }
+
+    @Test func focusSelectsTheTabInItsPane() {
+        var calls: [[String]] = []
+        let c = Cmux(path: "/fake/cmux", shell: Shell { _, args, _ in calls.append(args); return (0, "") })
+        c.focus(Cmux.Surface(ref: "surface:4", tty: "ttys001", title: "", workspaceRef: "workspace:2",
+                             workspaceTitle: "", paneRef: "pane:3", windowRef: "window:1", shown: false))
+        #expect(calls.last == ["focus-panel", "--panel", "surface:4", "--workspace", "workspace:2"])
+    }
+
+    @Test func refusedPasteIsFalse() {
+        let c = Cmux(path: "/fake/cmux", shell: Shell { _, _, _ in (1, "") })
+        #expect(!c.paste("x", surface: "surface:3"))
+    }
+}
